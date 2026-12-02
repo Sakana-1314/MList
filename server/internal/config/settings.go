@@ -1,5 +1,11 @@
 package config
 
+import (
+	"strings"
+
+	"github.com/Sakana-1314/MList/server/internal/vfs"
+)
+
 // Runtime options used to live in the database and were edited from the admin
 // UI. They are rarely changed, so they are part of the configuration file now
 // and take effect after a restart.
@@ -37,6 +43,46 @@ type SearchSettings struct {
 	ReindexIntervalMinutes int  `yaml:"reindex_interval_minutes"`
 	Watch                  bool `yaml:"watch"`
 }
+
+// CDNSettings controls the CDN edge cache prewarm. The feature is enabled by
+// setting Domain (usually from the environment, MLIST_CDN_DOMAIN): the server
+// then walks the video files of every bucket and fetches them through the CDN
+// domain, which makes Cloudflare store them on its edge nodes.
+type CDNSettings struct {
+	// Domain is the public CDN address, e.g. https://files.example.com. The
+	// scheme may be omitted (https is assumed). Empty disables the feature.
+	Domain string `yaml:"domain"`
+	// Paths are the virtual paths to scan ("" or "/" means every bucket).
+	Paths []string `yaml:"paths"`
+	// MaxFileMB skips videos larger than this. Cloudflare does not cache a
+	// single object above 512 MB, so warming such files is pointless.
+	MaxFileMB int `yaml:"max_file_mb"`
+	// IntervalMinutes is how often a full pass repeats. 0 runs only at startup
+	// and when an administrator triggers it.
+	IntervalMinutes int `yaml:"interval_minutes"`
+	// Concurrency is the number of files warmed in parallel.
+	Concurrency int `yaml:"concurrency"`
+	// DoH is the DNS-over-HTTPS JSON endpoint used to enumerate the CDN edge
+	// nodes. The default is Tencent's doh.pub.
+	DoH string `yaml:"doh"`
+	// IncludeIPv6 also warms the AAAA addresses of the CDN domain.
+	IncludeIPv6 bool `yaml:"include_ipv6"`
+	// TimeoutMinutes bounds a single file download.
+	TimeoutMinutes int `yaml:"timeout_minutes"`
+	// StartDelaySeconds postpones the first pass so the server is listening
+	// before the CDN tries to reach it.
+	StartDelaySeconds int `yaml:"start_delay_seconds"`
+}
+
+func defaultCDNSettings() CDNSettings {
+	return CDNSettings{
+		Paths: []string{"/"}, MaxFileMB: 512, IntervalMinutes: 360, Concurrency: 2,
+		DoH: "https://doh.pub/dns-query", TimeoutMinutes: 30, StartDelaySeconds: 30,
+	}
+}
+
+// Enabled reports whether a CDN domain is configured.
+func (c *CDNSettings) Enabled() bool { return c.Domain != "" }
 
 func defaultServiceSettings() ServiceSettings {
 	return ServiceSettings{WebDAVEnabled: true, S3Enabled: true, SMBEnabled: false, SMBPort: 445, SMBWorkgroup: "WORKGROUP"}
@@ -98,4 +144,39 @@ func (c *CacheSettings) Normalize() {
 
 func (s *SearchSettings) Normalize() {
 	clamp(&s.ReindexIntervalMinutes, 0, 7*24*60, defaultSearchSettings().ReindexIntervalMinutes)
+}
+
+// Normalize cleans the CDN settings: a missing scheme defaults to https, a
+// trailing slash is dropped and the scan paths are canonicalised.
+func (c *CDNSettings) Normalize() {
+	d := defaultCDNSettings()
+	domain := strings.TrimSpace(c.Domain)
+	if domain != "" {
+		if !strings.Contains(domain, "://") {
+			domain = "https://" + domain
+		}
+		domain = strings.TrimRight(domain, "/")
+	}
+	c.Domain = domain
+	if len(c.Paths) == 0 {
+		c.Paths = d.Paths
+	}
+	paths := make([]string, 0, len(c.Paths))
+	seen := map[string]bool{}
+	for _, p := range c.Paths {
+		p = vfs.CleanPath(p)
+		if !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	c.Paths = paths
+	clamp(&c.MaxFileMB, 0, 1<<20, d.MaxFileMB)
+	clamp(&c.IntervalMinutes, 0, 7*24*60, d.IntervalMinutes)
+	clamp(&c.Concurrency, 1, 16, d.Concurrency)
+	if strings.TrimSpace(c.DoH) == "" {
+		c.DoH = d.DoH
+	}
+	clamp(&c.TimeoutMinutes, 1, 24*60, d.TimeoutMinutes)
+	clamp(&c.StartDelaySeconds, 0, 24*3600, d.StartDelaySeconds)
 }

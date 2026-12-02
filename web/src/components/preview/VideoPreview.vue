@@ -31,6 +31,7 @@ const showInfo = ref(false)
 const session = ref<string | null>(null)
 const hls = shallowRef<HlsType | null>(null)
 let fallbackTried = false
+let cdnFallbackTried = false
 let disposed = false
 let applySeq = 0
 
@@ -167,9 +168,12 @@ async function apply(startAt = 0, recreating = false): Promise<void> {
   session.value = null
   stopSession(oldSession)
   resetVideo()
+  cdnFallbackTried = false
 
   if (mode.value === 'direct' && audioTrack.value === 0) {
-    v.src = fsApi.rawUrl(props.entry.path)
+    // 配置了 CDN 时优先使用固定签名直链：URL 不变且允许公开缓存，
+    // 播放器命中的是 CDN 边缘节点上预热好的副本。
+    v.src = props.entry.cdn_url || fsApi.rawUrl(props.entry.path)
     seekWhenReady(v, startAt)
     void v.play().catch(() => {})
     return
@@ -274,6 +278,13 @@ function onVideoError(): void {
   const v = videoRef.value
   if (!v || !v.error) return
   if (mode.value === 'direct' && !hls.value) {
+    // CDN 不可达时先回退到同源的直连地址，再考虑转码。
+    if (props.entry.cdn_url && !cdnFallbackTried) {
+      cdnFallbackTried = true
+      v.src = fsApi.rawUrl(props.entry.path)
+      void v.play().catch(() => {})
+      return
+    }
     if (!fallbackTried) {
       fallbackTried = true
       message.info('浏览器无法直接播放该视频，已切换为转码播放')

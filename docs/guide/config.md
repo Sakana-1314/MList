@@ -19,6 +19,7 @@
 | `transcode.*` | 见示例 | 编码器、编码预设、最大并发转码数、分片时长 |
 | `cache.*` | 见示例 | 预览图 / 转码缓存的保留时长（0 = 永不过期）与容量上限、清理间隔 |
 | `search.*` | 见示例 | 定时重建索引间隔、文件系统监听 |
+| `cdn.*` | 见示例 | CDN 缓存预热（域名由 `MLIST_CDN_DOMAIN` 提供） |
 | `log_level` | `info` | debug / info / warn / error |
 
 ## 缓存
@@ -42,3 +43,30 @@
 
 - `search.reindex_interval_minutes`：定时全量重建间隔（`0` 关闭）。
 - `search.watch`：是否用文件系统事件增量更新。
+
+## CDN 缓存预热
+
+把视频文件通过 CDN 域名请求一遍，让 Cloudflare 等边缘节点缓存下来，
+之后播放器直接命中边缘，不再回源。域名只能通过环境变量配置：
+
+| 环境变量 | 说明 |
+| --- | --- |
+| `MLIST_CDN_DOMAIN` | CDN 域名（如 `https://files.example.com`），留空关闭 |
+| `MLIST_CDN_PATHS` | 要扫描的虚拟路径，逗号分隔，默认全部桶 |
+| `MLIST_CDN_MAX_FILE_MB` | 跳过的单文件大小上限（MB），默认 512 |
+| `MLIST_CDN_INTERVAL_MINUTES` | 完整预热一遍的间隔，默认 360 |
+| `MLIST_CDN_CONCURRENCY` | 同时预热的文件数，默认 2 |
+
+要点：
+
+- 视频地址使用**永久有效的固定签名**（不含时间戳），并绑定文件内容版本
+  （大小 + 修改时间）：文件不变则 URL 不变、可长期缓存；文件变化后 URL
+  随之改变，CDN 自然换用新的缓存条目。
+- 响应带 `Cache-Control: public` 与长 `max-age`，URL 末段统一为 `.mp4`，
+  以兼容 Cloudflare 按扩展名判断缓存的行为。
+- 预热通过腾讯 DoH JSON 接口（`https://doh.pub/dns-query`）解析域名，
+  对每个 A/AAAA 地址各请求一次，并读取 `cf-cache-status` 确认 `HIT`；
+  `DYNAMIC` / `BYPASS` 会记录为「不可缓存」。
+- 预热结果保存在 `data/cdn-warm.json`，重启后只补查未命中与新增文件。
+- 管理员可在 `GET /api/v1/admin/cdn` 查看进度，`POST /api/v1/admin/cdn/warm`
+  立即触发一轮。

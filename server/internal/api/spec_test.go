@@ -247,9 +247,10 @@ func TestSpecSecurityMatchesAuth(t *testing.T) {
 
 	// 只有这几个接口是公开的，其余都必须声明 bearerAuth。
 	publicOps := map[string]bool{
-		"POST /auth/login":  true,
-		"POST /auth/logout": true, // 只清 Cookie，必须在会话过期后仍可用
-		"GET /media/thumb":  true, // 只校验摘要签名
+		"POST /auth/login":    true,
+		"POST /auth/logout":   true, // 只清 Cookie，必须在会话过期后仍可用
+		"GET /media/thumb":    true, // 只校验摘要签名
+		"GET /cdn/raw/{name}": true, // 只校验固定签名，供 CDN 回源与缓存
 		// 分享链接：凭随机令牌只读访问被分享的文件夹
 		"GET /share/{token}":            true,
 		"GET /share/{token}/list":       true,

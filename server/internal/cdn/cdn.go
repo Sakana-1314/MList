@@ -1,0 +1,815 @@
+// Package cdn pre-warms the CDN edge cache with the video files of every
+// bucket. The server fetches a signed, non-expiring URL through the public CDN
+// domain; Cloudflare answers with a cf-cache-status header that tells whether
+// the object was stored on the edge node, and the DNS addresses obtained from
+// a DoH JSON endpoint enumerate the edge nodes that get warmed.
+package cdn
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"path"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Sakana-1314/MList/server/internal/config"
+	"github.com/Sakana-1314/MList/server/internal/store"
+	"github.com/Sakana-1314/MList/server/internal/vfs"
+)
+
+// Signer signs a virtual path at a content version. auth.Service implements it.
+type Signer interface {
+	CDNSignature(vpath, version string) string
+}
+
+// Version derives the cache-busting version of a file from its size and
+// modification time: the URL stays stable while the content does, and changes
+// as soon as it changes, so a stale edge copy can never be served under a
+// fresh URL.
+func Version(size int64, mtime time.Time) string {
+	return strconv.FormatInt(size, 36) + "-" + strconv.FormatInt(mtime.UnixNano(), 36)
+}
+
+// CacheName is the file name placed at the end of CDN URLs. Cloudflare decides
+// what it caches from the URL extension, so every video is exposed as .mp4
+// (the extension the zone's cache rule gives a long edge TTL). The response
+// still carries the real Content-Type and file name.
+func CacheName(name string) string {
+	return strings.TrimSuffix(name, path.Ext(name)) + ".mp4"
+}
+
+// Cf-cache-status values grouped by meaning. Cloudflare uses a fixed
+// vocabulary; treating unknown values conservatively costs at most one extra
+// download.
+const (
+	cacheHit    = "cached"
+	cacheMiss   = "miss"
+	cacheNever  = "uncacheable"
+	cacheAbsent = "unknown"
+)
+
+func cacheState(status string) string {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "HIT", "STALE", "REVALIDATED", "UPDATED", "UPDATING":
+		return cacheHit
+	case "MISS", "EXPIRED":
+		return cacheMiss
+	case "DYNAMIC", "BYPASS", "NONE":
+		return cacheNever
+	}
+	return cacheAbsent
+}
+
+// File record states.
+const (
+	StatusCached      = "cached"
+	StatusUncacheable = "uncacheable"
+	StatusFailed      = "failed"
+)
+
+var (
+	errUncacheable = errors.New("CDN 未缓存该地址")
+	errNotCached   = errors.New("回源后仍未命中缓存")
+)
+
+// NodeStatus describes one CDN edge address and its warming progress.
+//
+// @Description CDN 边缘节点状态
+type NodeStatus struct {
+	Address    string     `json:"address"`               // 节点地址（DoH 解析得到的 A/AAAA 记录）
+	Colo       string     `json:"colo,omitempty"`        // Cloudflare 机房代码（取自 cf-ray 后缀）
+	Cached     int        `json:"cached"`                // 已确认缓存的视频数
+	Failed     int        `json:"failed"`                // 最近一次预热失败的视频数
+	LastStatus string     `json:"last_status,omitempty"` // 最近一次响应的 cf-cache-status
+	LastTime   *time.Time `json:"last_time,omitempty"`   // 最近一次请求时间
+}
+
+// FileStatus is the warm result of a single video.
+//
+// @Description 单个视频的预热结果
+type FileStatus struct {
+	Path      string            `json:"path"`            // 视频的虚拟路径
+	Size      int64             `json:"size"`            // 文件大小（字节）
+	Status    string            `json:"status"`          // 预热结果：cached 已缓存、uncacheable 不可缓存、failed 失败
+	Nodes     map[string]string `json:"nodes,omitempty"` // 各节点地址 -> cf-cache-status
+	Error     string            `json:"error,omitempty"` // 失败或不可缓存的原因
+	CheckedAt time.Time         `json:"checked_at"`      // 本次检查时间
+}
+
+// Totals aggregates every video known to the warmer.
+//
+// @Description 预热统计
+type Totals struct {
+	Files       int   `json:"files"`        // 已发现的视频文件数
+	Cached      int   `json:"cached"`       // 已在所有节点确认缓存
+	Uncacheable int   `json:"uncacheable"`  // CDN 明确不缓存（cf-cache-status 为 DYNAMIC/BYPASS）
+	Failed      int   `json:"failed"`       // 预热失败
+	Pending     int   `json:"pending"`      // 尚未检查
+	Skipped     int   `json:"skipped"`      // 超过大小上限而跳过的视频数
+	BytesWarmed int64 `json:"bytes_warmed"` // 累计下载并写入 CDN 的字节数
+}
+
+// Status is the admin view of the warmer.
+//
+// @Description CDN 缓存预热状态
+type Status struct {
+	Enabled         bool         `json:"enabled"`               // 是否配置了 CDN 域名
+	Domain          string       `json:"domain"`                // CDN 域名
+	Paths           []string     `json:"paths"`                 // 预热的虚拟路径
+	MaxFileMB       int          `json:"max_file_mb"`           // 跳过超过该大小的视频（0 = 不限）
+	IntervalMinutes int          `json:"interval_minutes"`      // 预热周期（分钟，0 = 仅启动时与手动触发）
+	Concurrency     int          `json:"concurrency"`           // 并发下载数
+	DoH             string       `json:"doh"`                   // DoH JSON 接口
+	Running         bool         `json:"running"`               // 是否正在预热
+	Current         string       `json:"current,omitempty"`     // 当前正在处理的文件
+	StartedAt       *time.Time   `json:"started_at,omitempty"`  // 本轮开始时间
+	FinishedAt      *time.Time   `json:"finished_at,omitempty"` // 上轮结束时间
+	LastError       string       `json:"last_error,omitempty"`  // 上轮错误
+	Nodes           []NodeStatus `json:"nodes"`                 // DoH 解析到的边缘节点
+	Totals          Totals       `json:"totals"`                // 汇总统计
+	Recent          []FileStatus `json:"recent"`                // 最近处理的文件
+}
+
+// Service owns the warm-up loop and the persisted per-file state.
+type Service struct {
+	cfg  config.CDNSettings
+	base *url.URL
+	sign Signer
+	st   *store.Store
+	doh  *Resolver
+	stt  *state
+
+	mu         sync.Mutex
+	running    bool
+	closed     bool
+	stop       chan struct{}
+	wg         sync.WaitGroup
+	started    time.Time
+	finished   time.Time
+	lastErr    string
+	current    string
+	bytes      int64
+	discovered int
+	skipped    int
+	done       int
+	recent     []FileStatus
+	nodes      map[string]*NodeStatus
+	clients    map[string]*http.Client
+	plain      *http.Client
+}
+
+const (
+	// recentLimit bounds the per-file results kept for the admin view.
+	recentLimit = 100
+	// browserUA keeps the requests indistinguishable from a real player.
+	browserUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+// New creates the warmer. A configured-but-invalid domain is an error so the
+// operator notices a typo at startup; an empty domain simply disables it.
+func New(cfg config.CDNSettings, st *store.Store, sign Signer, dataDir string) (*Service, error) {
+	// Defensive defaults: the app normalizes the config, but tests and other
+	// callers may hand over a zero value.
+	if cfg.Concurrency <= 0 {
+		cfg.Concurrency = 1
+	}
+	if cfg.TimeoutMinutes <= 0 {
+		cfg.TimeoutMinutes = 30
+	}
+	cfg.Paths = normalizePaths(cfg.Paths)
+	s := &Service{
+		cfg: cfg, st: st, sign: sign, stop: make(chan struct{}),
+		nodes: map[string]*NodeStatus{}, clients: map[string]*http.Client{},
+	}
+	s.plain = &http.Client{Transport: &http.Transport{
+		ForceAttemptHTTP2: true, MaxIdleConnsPerHost: 2, IdleConnTimeout: 90 * time.Second,
+	}}
+	if !cfg.Enabled() {
+		return s, nil
+	}
+	u, err := url.Parse(cfg.Domain)
+	if err != nil || u.Scheme == "" || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, fmt.Errorf("cdn: 无效的域名 %q", cfg.Domain)
+	}
+	s.base = u
+	s.doh = NewResolver(cfg.DoH, cfg.IncludeIPv6)
+	s.stt = loadState(filepath.Join(dataDir, "cdn-warm.json"))
+	return s, nil
+}
+
+// normalizePaths cleans and de-duplicates the configured virtual paths.
+func normalizePaths(paths []string) []string {
+	if len(paths) == 0 {
+		return []string{"/"}
+	}
+	out := make([]string, 0, len(paths))
+	seen := map[string]bool{}
+	for _, p := range paths {
+		p = vfs.CleanPath(p)
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// Enabled reports whether a CDN domain is configured.
+func (s *Service) Enabled() bool { return s.cfg.Enabled() }
+
+// FileURL builds the permanent CDN URL of a file. The signature itself never
+// expires; the v parameter pins the exact content version, so the URL only
+// changes when the file does.
+func (s *Service) FileURL(vpath, name string, size int64, mtime time.Time) (string, bool) {
+	if !s.cfg.Enabled() {
+		return "", false
+	}
+	version := Version(size, mtime)
+	return s.urlFor(vpath, name, version, s.sign.CDNSignature(vpath, version)), true
+}
+
+func (s *Service) urlFor(vpath, name, version, sig string) string {
+	u := *s.base
+	u.Path = path.Join(strings.TrimRight(s.base.Path, "/"), "api/v1/cdn/raw", CacheName(name))
+	u.RawPath = ""
+	q := url.Values{}
+	q.Set("path", vpath)
+	q.Set("v", version)
+	q.Set("s", sig)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// Start launches the periodic warmer: one pass after StartDelaySeconds, then
+// one per IntervalMinutes (0 stops after the first).
+func (s *Service) Start() {
+	if !s.cfg.Enabled() {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.wg.Go(s.loop)
+}
+
+func (s *Service) loop() {
+	select {
+	case <-time.After(time.Duration(s.cfg.StartDelaySeconds) * time.Second):
+	case <-s.stop:
+		return
+	}
+	s.run()
+	if s.cfg.IntervalMinutes <= 0 {
+		return
+	}
+	t := time.NewTicker(time.Duration(s.cfg.IntervalMinutes) * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.stop:
+			return
+		case <-t.C:
+			s.run()
+		}
+	}
+}
+
+// Trigger starts a pass in the background unless one is already running. It
+// reports whether a pass was started.
+func (s *Service) Trigger() bool {
+	if !s.cfg.Enabled() {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running || s.closed {
+		return false
+	}
+	// Register with the WaitGroup while holding the lock so Stop cannot start
+	// waiting before this goroutine is counted.
+	s.wg.Go(s.run)
+	return true
+}
+
+// Stop cancels a running pass and waits for the loop to exit.
+func (s *Service) Stop() {
+	if !s.cfg.Enabled() {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	s.mu.Unlock()
+	close(s.stop)
+	s.wg.Wait()
+	s.saveState()
+}
+
+type target struct {
+	VPath   string
+	Name    string
+	Size    int64
+	ModTime time.Time
+}
+
+// run performs one warming pass.
+func (s *Service) run() {
+	s.mu.Lock()
+	if s.running || s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.running = true
+	s.started = time.Now()
+	s.finished = time.Time{}
+	s.current = ""
+	s.bytes = 0
+	s.done = 0
+	s.discovered = 0
+	for _, n := range s.nodes {
+		n.Cached, n.Failed = 0, 0
+	}
+	if s.recent == nil {
+		s.recent = make([]FileStatus, 0, recentLimit)
+	}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.running = false
+		s.finished = time.Now()
+		s.current = ""
+		s.mu.Unlock()
+		s.saveState()
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-s.stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	targets, skipped, err := s.collect(ctx)
+	if err != nil {
+		slog.Error("cdn: 扫描视频失败", "err", err)
+		s.mu.Lock()
+		s.lastErr = err.Error()
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Lock()
+	s.discovered = len(targets)
+	s.skipped = skipped
+	s.lastErr = ""
+	s.mu.Unlock()
+	slog.Info("cdn: 开始预热", "files", len(targets), "skipped_too_large", skipped, "domain", s.cfg.Domain)
+
+	nodes := s.nodesFor(ctx)
+	jobs := make(chan target)
+	var wg sync.WaitGroup
+	for i := 0; i < s.cfg.Concurrency; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for t := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				s.warmFile(ctx, t, nodes)
+			}
+		}()
+	}
+	for _, t := range targets {
+		select {
+		case jobs <- t:
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	close(jobs)
+	wg.Wait()
+
+	s.mu.Lock()
+	done, bytes := s.done, s.bytes
+	s.mu.Unlock()
+	slog.Info("cdn: 预热完成", "files", done, "of", len(targets), "bytes", bytes, "cancelled", ctx.Err() != nil)
+}
+
+// collect walks the configured paths and returns the warmable videos, smallest
+// first, so a limited size budget covers as many files as possible. skipped
+// counts the videos left out because they exceed MaxFileMB.
+func (s *Service) collect(ctx context.Context) ([]target, int, error) {
+	bs, err := s.st.ListBuckets()
+	if err != nil {
+		return nil, 0, err
+	}
+	mounts := make([]store.Mount, 0, len(bs))
+	for _, b := range bs {
+		if len(b.Paths) == 0 {
+			continue
+		}
+		mounts = append(mounts, store.Mount{BucketID: b.ID, Name: b.Name, Path: b.Paths[0], Mirrors: b.Paths[1:]})
+	}
+	fsys := vfs.New(mounts, true, nil)
+	maxBytes := int64(s.cfg.MaxFileMB) << 20
+	// key is the real local path: the same file may be reachable through a
+	// nested bucket (e.g. /disk and /disk/课程), and warming both URLs would
+	// transfer and cache the same bytes twice.
+	seen := map[string]int{} // real path -> index in out
+	skipped := 0
+	var out []target
+	var walk func(vpath string, depth int)
+	walk = func(vpath string, depth int) {
+		if depth > 64 || ctx.Err() != nil {
+			return
+		}
+		e, err := fsys.Stat(vpath)
+		if err != nil {
+			slog.Debug("cdn: 跳过无法访问的路径", "path", vpath, "err", err)
+			return
+		}
+		if !e.IsDir {
+			s.addTarget(fsys, &out, seen, e, maxBytes, &skipped)
+			return
+		}
+		entries, _, err := fsys.List(vpath)
+		if err != nil {
+			return
+		}
+		for i := range entries {
+			ent := entries[i]
+			if ent.IsDir {
+				if skipDir(ent.Name) {
+					continue
+				}
+				walk(ent.Path, depth+1)
+				continue
+			}
+			s.addTarget(fsys, &out, seen, &ent, maxBytes, &skipped)
+		}
+	}
+	for _, p := range s.cfg.Paths {
+		walk(p, 0)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Size < out[j].Size })
+	return out, skipped, nil
+}
+
+func (s *Service) addTarget(fsys *vfs.FS, out *[]target, seen map[string]int, e *vfs.Entry, maxBytes int64, skipped *int) {
+	if e.Kind != vfs.KindVideo || e.Size <= 0 {
+		return
+	}
+	if maxBytes > 0 && e.Size > maxBytes {
+		*skipped = *skipped + 1
+		return
+	}
+	loc, err := fsys.Locate(e.Path)
+	if err != nil {
+		return
+	}
+	t := target{VPath: e.Path, Name: e.Name, Size: e.Size, ModTime: e.ModTime}
+	idx, ok := seen[loc.Real]
+	if !ok {
+		seen[loc.Real] = len(*out)
+		*out = append(*out, t)
+		return
+	}
+	// Prefer the more specific bucket: its virtual path is the one its own
+	// users browse, and therefore the one their players request.
+	if len(loc.Root.Path) > len(mustRootPath(fsys, (*out)[idx].VPath)) {
+		(*out)[idx] = t
+	}
+}
+
+// mustRootPath returns the mount root of vpath, or "" when it cannot resolve.
+func mustRootPath(fsys *vfs.FS, vpath string) string {
+	loc, err := fsys.Locate(vpath)
+	if err != nil || loc.Root == nil {
+		return ""
+	}
+	return loc.Root.Path
+}
+
+var skipDirs = map[string]bool{
+	".git": true, "node_modules": true, "@eaDir": true, ".Trashes": true, ".Spotlight-V100": true,
+	".fseventsd": true, ".TemporaryItems": true, "lost+found": true, "#recycle": true,
+	"$RECYCLE.BIN": true, "System Volume Information": true,
+}
+
+func skipDir(name string) bool { return skipDirs[name] || strings.HasPrefix(name, vfs.TempPrefix) }
+
+// nodesFor resolves the CDN domain through DoH. An empty result means warming
+// through the normal resolver only.
+func (s *Service) nodesFor(ctx context.Context) []string {
+	if s.doh == nil {
+		return nil
+	}
+	host := s.base.Hostname()
+	ips, err := s.doh.Lookup(ctx, host)
+	if err != nil {
+		slog.Warn("cdn: DoH 解析失败，仅按系统解析预热", "host", host, "err", err)
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		a := ip.String()
+		out = append(out, a)
+		if s.nodes[a] == nil {
+			s.nodes[a] = &NodeStatus{Address: a}
+		}
+	}
+	return out
+}
+
+func (s *Service) warmFile(ctx context.Context, t target, nodes []string) {
+	version := Version(t.Size, t.ModTime)
+	u := s.urlFor(t.VPath, t.Name, version, s.sign.CDNSignature(t.VPath, version))
+	if len(nodes) == 0 {
+		nodes = []string{""}
+	}
+	s.mu.Lock()
+	s.current = t.VPath
+	s.mu.Unlock()
+
+	fctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.TimeoutMinutes)*time.Minute)
+	defer cancel()
+
+	res := make(map[string]string, len(nodes))
+	var errs []string
+	var bytes int64
+	uncacheable := 0
+	for _, ip := range nodes {
+		r, err := s.warmNode(fctx, s.clientFor(ip), u)
+		bytes += r.bytes
+		key := ip
+		if key == "" {
+			key = "direct"
+		}
+		res[key] = strings.ToUpper(r.status)
+		if err != nil {
+			if errors.Is(err, errUncacheable) {
+				uncacheable++
+			}
+			errs = append(errs, key+": "+err.Error())
+		}
+		s.noteNode(ip, r, err)
+		if fctx.Err() != nil {
+			break
+		}
+	}
+
+	st := StatusCached
+	switch {
+	case len(errs) == 0 && uncacheable == 0:
+	case uncacheable == len(nodes):
+		st = StatusUncacheable
+	default:
+		st = StatusFailed
+	}
+	rec := fileRecord{Version: version, Size: t.Size, Status: st, Nodes: res, CheckedAt: time.Now()}
+	if st != StatusCached {
+		rec.Error = strings.Join(errs, "; ")
+	}
+	s.stt.put(t.VPath, rec)
+
+	s.mu.Lock()
+	s.bytes += bytes
+	s.done++
+	s.recent = append([]FileStatus{{
+		Path: t.VPath, Size: t.Size, Status: st, Nodes: res, Error: rec.Error, CheckedAt: rec.CheckedAt,
+	}}, s.recent...)
+	if len(s.recent) > recentLimit {
+		s.recent = s.recent[:recentLimit]
+	}
+	done, total := s.done, s.bytes
+	s.mu.Unlock()
+
+	if st == StatusCached {
+		slog.Debug("cdn: 已缓存", "path", t.VPath, "nodes", len(nodes), "bytes", bytes)
+	} else {
+		slog.Warn("cdn: 预热未完成", "path", t.VPath, "status", st, "nodes", res, "err", rec.Error)
+	}
+	if done%50 == 0 {
+		slog.Info("cdn: 预热进度", "done", done, "bytes", total)
+	}
+}
+
+func (s *Service) noteNode(ip string, r nodeResult, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := ip
+	if key == "" {
+		key = "direct"
+	}
+	n := s.nodes[key]
+	if n == nil {
+		n = &NodeStatus{Address: key}
+		s.nodes[key] = n
+	}
+	now := time.Now()
+	n.LastTime = &now
+	if r.status != "" {
+		n.LastStatus = strings.ToUpper(r.status)
+	}
+	if r.colo != "" {
+		n.Colo = r.colo
+	}
+	if err == nil && cacheState(r.status) == cacheHit {
+		n.Cached++
+	} else if err != nil {
+		n.Failed++
+	}
+}
+
+type nodeResult struct {
+	status string
+	colo   string
+	bytes  int64
+}
+
+// warmNode makes one edge address cache the object and confirms the result.
+func (s *Service) warmNode(ctx context.Context, client *http.Client, u string) (nodeResult, error) {
+	p, _, err := s.probe(ctx, client, http.MethodHead, u, false)
+	if err == nil {
+		switch cacheState(p.cache) {
+		case cacheHit:
+			return nodeResult{status: p.cache, colo: p.colo}, nil
+		case cacheNever:
+			return nodeResult{status: p.cache, colo: p.colo}, errUncacheable
+		}
+	} else if ctx.Err() != nil {
+		return nodeResult{}, ctx.Err()
+	}
+	// A miss (or an unsupported HEAD) needs a full GET: Cloudflare stores an
+	// object only after the complete response has been streamed through it.
+	p, n, err := s.probe(ctx, client, http.MethodGet, u, true)
+	res := nodeResult{status: p.status(), colo: p.colo, bytes: n}
+	if err != nil {
+		return res, err
+	}
+	if p.code != http.StatusOK {
+		return res, fmt.Errorf("HTTP %d", p.code)
+	}
+	if p.cache == "" {
+		// Not served by Cloudflare (no cf-cache-status): the object was
+		// fetched through the CDN, which is all another CDN needs.
+		return res, nil
+	}
+	if cacheState(p.cache) == cacheNever {
+		return res, errUncacheable
+	}
+	// Confirm the edge now answers from its cache instead of the origin.
+	vp, _, verr := s.probe(ctx, client, http.MethodHead, u, false)
+	if verr != nil {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		return res, fmt.Errorf("验证缓存失败: %w", verr)
+	}
+	res.status = vp.status()
+	if vp.colo != "" {
+		res.colo = vp.colo
+	}
+	if cacheState(vp.cache) != cacheHit {
+		return res, errNotCached
+	}
+	return res, nil
+}
+
+type response struct {
+	code  int
+	cache string
+	colo  string
+}
+
+func (p *response) status() string { return strings.ToUpper(p.cache) }
+
+func (s *Service) probe(ctx context.Context, client *http.Client, method, u string, drain bool) (*response, int64, error) {
+	req, err := http.NewRequestWithContext(ctx, method, u, nil)
+	if err != nil {
+		return &response{}, 0, err
+	}
+	// Look like the media player a real viewer would use.
+	req.Header.Set("User-Agent", browserUA)
+	req.Header.Set("Accept", "*/*")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+	resp, err := client.Do(req)
+	if err != nil {
+		return &response{}, 0, err
+	}
+	defer resp.Body.Close()
+	p := &response{
+		code:  resp.StatusCode,
+		cache: strings.TrimSpace(resp.Header.Get("cf-cache-status")),
+		colo:  coloOf(resp.Header.Get("cf-ray")),
+	}
+	if !drain {
+		return p, 0, nil
+	}
+	n, err := io.Copy(io.Discard, resp.Body)
+	return p, n, err
+}
+
+// coloOf extracts the datacenter code from a cf-ray header (…-AMS).
+func coloOf(ray string) string {
+	if i := strings.LastIndexByte(ray, '-'); i >= 0 {
+		return strings.TrimSpace(ray[i+1:])
+	}
+	return ""
+}
+
+// clientFor returns an HTTP client that reaches the domain through ip while
+// keeping the Host header and TLS SNI of the domain. ip "" uses normal DNS.
+func (s *Service) clientFor(ip string) *http.Client {
+	if ip == "" || s.base.Scheme != "https" {
+		return s.plain
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.clients[ip]; c != nil {
+		return c
+	}
+	port := s.base.Port()
+	if port == "" {
+		port = "443"
+	}
+	addr := net.JoinHostPort(ip, port)
+	d := &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}
+	c := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return d.DialContext(ctx, network, addr)
+		},
+		ForceAttemptHTTP2:   true,
+		TLSHandshakeTimeout: 15 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
+	}}
+	s.clients[ip] = c
+	return c
+}
+
+// Status assembles the admin view.
+func (s *Service) Status() Status {
+	st := Status{
+		Enabled: s.cfg.Enabled(), Domain: s.cfg.Domain, Paths: s.cfg.Paths,
+		MaxFileMB: s.cfg.MaxFileMB, IntervalMinutes: s.cfg.IntervalMinutes,
+		Concurrency: s.cfg.Concurrency, DoH: s.cfg.DoH,
+		Recent: []FileStatus{}, Nodes: []NodeStatus{},
+	}
+	s.mu.Lock()
+	st.Running = s.running
+	st.Current = s.current
+	if !s.started.IsZero() {
+		t := s.started
+		st.StartedAt = &t
+	}
+	if !s.finished.IsZero() {
+		t := s.finished
+		st.FinishedAt = &t
+	}
+	st.LastError = s.lastErr
+	st.Totals.BytesWarmed = s.bytes
+	st.Totals.Skipped = s.skipped
+	skipped := s.skipped
+	st.Recent = append(st.Recent, s.recent...)
+	for _, n := range s.nodes {
+		st.Nodes = append(st.Nodes, *n)
+	}
+	s.mu.Unlock()
+	sort.Slice(st.Nodes, func(i, j int) bool { return st.Nodes[i].Address < st.Nodes[j].Address })
+	if s.stt != nil {
+		st.Totals = s.stt.totals(st.Totals.BytesWarmed)
+		st.Totals.Skipped = skipped
+	}
+	return st
+}
+
+func (s *Service) saveState() {
+	if s.stt == nil {
+		return
+	}
+	if err := s.stt.save(); err != nil {
+		slog.Warn("cdn: 保存预热状态失败", "err", err)
+	}
+}

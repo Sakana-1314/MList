@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -39,6 +41,8 @@ type Config struct {
 	Transcode TranscodeSettings `yaml:"transcode"`
 	Cache     CacheSettings     `yaml:"cache"`
 	Search    SearchSettings    `yaml:"search"`
+	// CDN pre-warms the video files into a CDN (Cloudflare) edge cache.
+	CDN CDNSettings `yaml:"cdn"`
 
 	LogLevel string `yaml:"log_level"`
 }
@@ -84,6 +88,7 @@ func Default() *Config {
 	c.Transcode = defaultTranscodeSettings()
 	c.Cache = defaultCacheSettings()
 	c.Search = defaultSearchSettings()
+	c.CDN = defaultCDNSettings()
 	return c
 }
 
@@ -107,10 +112,35 @@ func Load(path string) (*Config, error) {
 	if v := envString("MLIST_DATA_DIR", "LNF_DATA_DIR"); v != "" {
 		c.DataDir = v
 	}
+	// The CDN domain is deployment specific (and often comes from the compose
+	// file), so it is configured through the environment. The other CDN knobs
+	// stay in the configuration file, with env overrides for convenience.
+	if v := envString("MLIST_CDN_DOMAIN"); v != "" {
+		c.CDN.Domain = v
+	}
+	if v := envString("MLIST_CDN_PATHS"); v != "" {
+		c.CDN.Paths = strings.Split(v, ",")
+	}
+	if v := envString("MLIST_CDN_MAX_FILE_MB"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.CDN.MaxFileMB = n
+		}
+	}
+	if v := envString("MLIST_CDN_INTERVAL_MINUTES"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.CDN.IntervalMinutes = n
+		}
+	}
+	if v := envString("MLIST_CDN_CONCURRENCY"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.CDN.Concurrency = n
+		}
+	}
 	c.Services.Normalize()
 	c.Transcode.Normalize()
 	c.Cache.Normalize()
 	c.Search.Normalize()
+	c.CDN.Normalize()
 	var err error
 	if c.DataDir, err = filepath.Abs(c.DataDir); err != nil {
 		return nil, err

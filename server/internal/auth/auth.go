@@ -409,6 +409,29 @@ func (s *Service) VerifyThumbSignature(digest, sig string) bool {
 	return hmac.Equal([]byte(s.ThumbSignature(digest)), []byte(sig))
 }
 
+// CDNSignature signs a virtual path for the public CDN route. Like
+// ThumbSignature it carries no timestamp: the URL keeps working for the
+// lifetime of the content, which is what lets a CDN cache it without ever
+// re-signing. version pins the exact file content (size and mtime), so a
+// modified file simply gets a different URL and therefore a fresh cache entry.
+func (s *Service) CDNSignature(vpath, version string) string {
+	mac := hmac.New(sha256.New, s.secret)
+	mac.Write([]byte("mlist-cdn\x00"))
+	mac.Write([]byte(vpath))
+	mac.Write([]byte{0})
+	mac.Write([]byte(version))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
+}
+
+// VerifyCDNSignature reports whether sig is the CDN signature of vpath at
+// version.
+func (s *Service) VerifyCDNSignature(vpath, version, sig string) bool {
+	if vpath == "" || version == "" || sig == "" {
+		return false
+	}
+	return hmac.Equal([]byte(s.CDNSignature(vpath, version)), []byte(sig))
+}
+
 func (s *Service) aead() (cipher.AEAD, error) {
 	mac := hmac.New(sha256.New, s.secret)
 	mac.Write([]byte("lnf-s3-secret"))
