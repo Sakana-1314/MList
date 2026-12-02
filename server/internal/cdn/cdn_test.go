@@ -1,10 +1,13 @@
 package cdn
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Sakana-1314/MList/server/internal/config"
+	"github.com/Sakana-1314/MList/server/internal/store"
 )
 
 type staticSigner struct{}
@@ -210,5 +214,70 @@ func TestColoOf(t *testing.T) {
 	}
 	if got := coloOf(""); got != "" {
 		t.Fatalf("coloOf empty = %q", got)
+	}
+}
+
+func TestCollectDedupesNestedBuckets(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	disk := filepath.Join(dir, "disk")
+	course := filepath.Join(disk, "course")
+	if err := os.MkdirAll(filepath.Join(course, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(p string, n int) {
+		if err := os.WriteFile(p, bytes.Repeat([]byte("x"), n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(course, "a.mp4"), 10)
+	write(filepath.Join(course, "sub", "b.mkv"), 20)
+	write(filepath.Join(disk, "root.mp4"), 30)
+	write(filepath.Join(disk, "big.mp4"), 2<<20)
+	write(filepath.Join(disk, "note.txt"), 10)
+
+	for _, b := range []*store.Bucket{
+		{Name: "磁盘", Paths: []string{disk}},
+		{Name: "课程", Paths: []string{course}},
+	} {
+		if err := st.CreateBucket(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svc, err := New(config.CDNSettings{
+		Domain: "https://cdn.example.com", MaxFileMB: 1, Concurrency: 1, TimeoutMinutes: 1,
+	}, st, staticSigner{}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets, skipped, err := svc.collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skipped != 1 {
+		t.Fatalf("skipped = %d, want 1 (big.mp4)", skipped)
+	}
+	got := map[string]int64{}
+	for _, tg := range targets {
+		got[tg.VPath] = tg.Size
+	}
+	want := map[string]int64{
+		"/课程/a.mp4":     10, // nested bucket wins over /磁盘/course/a.mp4
+		"/课程/sub/b.mkv": 20,
+		"/磁盘/root.mp4":  30,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("targets = %+v, want %+v", got, want)
+	}
+	for p, size := range want {
+		if got[p] != size {
+			t.Fatalf("targets = %+v, want %+v", got, want)
+		}
 	}
 }
