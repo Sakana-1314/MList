@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -418,96 +419,108 @@ func (s *Service) run() {
 // collect walks the configured paths and returns the warmable videos, smallest
 // first, so a limited size budget covers as many files as possible. skipped
 // counts the videos left out because they exceed MaxFileMB.
+//
+// The directories are walked directly instead of through vfs.List: listing an
+// entry computes its preview digest, which reads file content, and doing that
+// for a whole library costs gigabytes of I/O for a metadata-only scan.
 func (s *Service) collect(ctx context.Context) ([]target, int, error) {
 	bs, err := s.st.ListBuckets()
 	if err != nil {
 		return nil, 0, err
 	}
-	mounts := make([]store.Mount, 0, len(bs))
+	type walkRoot struct {
+		root string // active local directory of the bucket
+		name string // bucket name, i.e. the first virtual path segment
+		rel  string // sub directory inside the bucket ("" = whole bucket)
+	}
+	roots := make([]walkRoot, 0, len(bs))
+	byName := map[string]string{}
 	for _, b := range bs {
 		if len(b.Paths) == 0 {
 			continue
 		}
-		mounts = append(mounts, store.Mount{BucketID: b.ID, Name: b.Name, Path: b.Paths[0], Mirrors: b.Paths[1:]})
+		root, _ := store.Mount{Path: b.Paths[0], Mirrors: b.Paths[1:]}.Active()
+		byName[b.Name] = root
+		roots = append(roots, walkRoot{root: root, name: b.Name})
 	}
-	fsys := vfs.New(mounts, true, nil)
+	var walks []walkRoot
+	for _, vp := range s.cfg.Paths {
+		if vp == "/" {
+			walks = append(walks, roots...)
+			continue
+		}
+		name, rel, _ := strings.Cut(strings.TrimPrefix(vp, "/"), "/")
+		if root, ok := byName[name]; ok {
+			walks = append(walks, walkRoot{root: root, name: name, rel: rel})
+		}
+	}
+
 	maxBytes := int64(s.cfg.MaxFileMB) << 20
-	// key is the real local path: the same file may be reachable through a
-	// nested bucket (e.g. /disk and /disk/课程), and warming both URLs would
-	// transfer and cache the same bytes twice.
-	seen := map[string]int{} // real path -> index in out
+	seen := map[string]int{}    // real path -> index in out; nested buckets overlap
+	rootLen := map[string]int{} // real path -> length of the bucket root
 	skipped := 0
 	var out []target
-	var walk func(vpath string, depth int)
-	walk = func(vpath string, depth int) {
-		if depth > 64 || ctx.Err() != nil {
-			return
+	for _, w := range walks {
+		if ctx.Err() != nil {
+			break
 		}
-		e, err := fsys.Stat(vpath)
-		if err != nil {
-			slog.Debug("cdn: 跳过无法访问的路径", "path", vpath, "err", err)
-			return
-		}
-		if !e.IsDir {
-			s.addTarget(fsys, &out, seen, e, maxBytes, &skipped)
-			return
-		}
-		entries, _, err := fsys.List(vpath)
-		if err != nil {
-			return
-		}
-		for i := range entries {
-			ent := entries[i]
-			if ent.IsDir {
-				if skipDir(ent.Name) {
-					continue
+		filepath.WalkDir(filepath.Join(w.root, filepath.FromSlash(w.rel)), func(p string, de fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				if de != nil && de.IsDir() {
+					return fs.SkipDir
 				}
-				walk(ent.Path, depth+1)
-				continue
+				return nil
 			}
-			s.addTarget(fsys, &out, seen, &ent, maxBytes, &skipped)
-		}
-	}
-	for _, p := range s.cfg.Paths {
-		walk(p, 0)
+			if ctx.Err() != nil {
+				return fs.SkipAll
+			}
+			name := de.Name()
+			if de.IsDir() {
+				if skipDir(name) {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if de.Type()&fs.ModeSymlink != 0 || strings.HasPrefix(name, vfs.TempPrefix) {
+				return nil
+			}
+			if vfs.KindOf(name, false) != vfs.KindVideo {
+				return nil
+			}
+			fi, err := de.Info()
+			if err != nil || fi.Size() <= 0 {
+				return nil
+			}
+			if maxBytes > 0 && fi.Size() > maxBytes {
+				skipped++
+				return nil
+			}
+			rel, err := filepath.Rel(w.root, p)
+			if err != nil {
+				return nil
+			}
+			t := target{
+				VPath: path.Join("/", w.name, filepath.ToSlash(rel)), Name: name,
+				Size: fi.Size(), ModTime: fi.ModTime(),
+			}
+			idx, dup := seen[p]
+			if !dup {
+				seen[p] = len(out)
+				rootLen[p] = len(w.root)
+				out = append(out, t)
+				return nil
+			}
+			// Prefer the more specific bucket: its virtual path is the one its
+			// own users browse, and therefore the one their players request.
+			if len(w.root) > rootLen[p] {
+				out[idx] = t
+				rootLen[p] = len(w.root)
+			}
+			return nil
+		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Size < out[j].Size })
 	return out, skipped, nil
-}
-
-func (s *Service) addTarget(fsys *vfs.FS, out *[]target, seen map[string]int, e *vfs.Entry, maxBytes int64, skipped *int) {
-	if e.Kind != vfs.KindVideo || e.Size <= 0 {
-		return
-	}
-	if maxBytes > 0 && e.Size > maxBytes {
-		*skipped = *skipped + 1
-		return
-	}
-	loc, err := fsys.Locate(e.Path)
-	if err != nil {
-		return
-	}
-	t := target{VPath: e.Path, Name: e.Name, Size: e.Size, ModTime: e.ModTime}
-	idx, ok := seen[loc.Real]
-	if !ok {
-		seen[loc.Real] = len(*out)
-		*out = append(*out, t)
-		return
-	}
-	// Prefer the more specific bucket: its virtual path is the one its own
-	// users browse, and therefore the one their players request.
-	if len(loc.Root.Path) > len(mustRootPath(fsys, (*out)[idx].VPath)) {
-		(*out)[idx] = t
-	}
-}
-
-// mustRootPath returns the mount root of vpath, or "" when it cannot resolve.
-func mustRootPath(fsys *vfs.FS, vpath string) string {
-	loc, err := fsys.Locate(vpath)
-	if err != nil || loc.Root == nil {
-		return ""
-	}
-	return loc.Root.Path
 }
 
 var skipDirs = map[string]bool{
