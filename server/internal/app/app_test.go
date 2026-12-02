@@ -48,7 +48,7 @@ type tenv struct {
 	admin string // admin session token
 }
 
-func newEnv(t *testing.T) *tenv {
+func newEnv(t *testing.T, opts ...func(*config.Config)) *tenv {
 	t.Helper()
 	dir := t.TempDir()
 	if rp, err := filepath.EvalSymlinks(dir); err == nil {
@@ -64,6 +64,10 @@ func newEnv(t *testing.T) *tenv {
 	// Never bind real ports or start fsnotify from tests.
 	cfg.Services.S3Enabled = false
 	cfg.Search.Watch = false
+	cfg.CDN.StartDelaySeconds = 1 << 30 // never warm in tests unless triggered
+	for _, opt := range opts {
+		opt(cfg)
+	}
 	for _, d := range []string{cfg.DataDir, cfg.CacheDir} {
 		must(t, os.MkdirAll(d, 0o755))
 	}
@@ -1314,9 +1318,10 @@ func TestRoutingAndSpec(t *testing.T) {
 	// 规范里每个 operation 都必须真实存在路由；未标注 security 的视为公开接口，
 	// 且只允许是下面这几个（新增公开接口时必须显式登记，避免误把受保护接口写成公开）。
 	publicOps := map[string]int{
-		"POST /auth/login":  400, // 未带凭据时由参数校验拒绝
-		"POST /auth/logout": 204, // 只清 Cookie，必须在会话过期后仍可用
-		"GET /media/thumb":  403, // 只校验摘要签名，不要求登录
+		"POST /auth/login":    400, // 未带凭据时由参数校验拒绝
+		"POST /auth/logout":   204, // 只清 Cookie，必须在会话过期后仍可用
+		"GET /media/thumb":    403, // 只校验摘要签名，不要求登录
+		"GET /cdn/raw/{name}": 404, // 只校验固定签名；测试环境未配置 CDN 域名
 		// 分享链接：凭随机令牌只读访问，未知令牌返回 404
 		"GET /share/{token}":            404,
 		"GET /share/{token}/list":       404,

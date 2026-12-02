@@ -14,6 +14,7 @@ import (
 
 	"github.com/Sakana-1314/MList/server/internal/auth"
 	"github.com/Sakana-1314/MList/server/internal/cache"
+	"github.com/Sakana-1314/MList/server/internal/cdn"
 	"github.com/Sakana-1314/MList/server/internal/config"
 	"github.com/Sakana-1314/MList/server/internal/media"
 	"github.com/Sakana-1314/MList/server/internal/search"
@@ -81,6 +82,7 @@ type Deps struct {
 	Media    *media.Service
 	Cache    *cache.Manager
 	Search   *search.Indexer
+	CDN      *cdn.Service
 	NewFS    func(p *auth.Principal) *vfs.FS
 	Services Services
 	Version  string
@@ -113,6 +115,10 @@ func Register(r *gin.Engine, d Deps) {
 	// Previews are identified by content digest plus a non-expiring signature,
 	// so they load in <img> without a session or an access_token in the URL.
 	v1.GET("/media/thumb", a.mediaThumb)
+	// CDN cache warming: a permanent signature plus public cache headers, so
+	// Cloudflare stores the file and viewers hit the edge, not this server.
+	v1.GET("/cdn/raw/:name", a.cdnRaw)
+	v1.HEAD("/cdn/raw/:name", a.cdnRaw)
 	// Public share links: read-only access to a shared folder, no login.
 	v1.GET("/share/:token", a.publicShareInfo)
 	v1.GET("/share/:token/list", a.publicShareList)
@@ -182,6 +188,8 @@ func Register(r *gin.Engine, d Deps) {
 	adm.POST("/cache/clean", a.requireWrite, a.adminCacheClean)
 	adm.GET("/search/status", a.adminSearchStatus)
 	adm.POST("/search/reindex", a.requireWrite, a.adminReindex)
+	adm.GET("/cdn", a.adminCDNStatus)
+	adm.POST("/cdn/warm", a.requireWrite, a.adminCDNWarm)
 
 }
 

@@ -582,3 +582,30 @@ func TestThumbSignature(t *testing.T) {
 		t.Fatalf("signature is not stable: %q vs %q", again, sig)
 	}
 }
+
+func TestCDNSignature(t *testing.T) {
+	e := newEnv(t, time.Hour)
+	sig := e.svc.CDNSignature("/movies/a.mkv", "v1")
+	if sig == "" {
+		t.Fatal("empty signature")
+	}
+	if !e.svc.VerifyCDNSignature("/movies/a.mkv", "v1", sig) {
+		t.Fatal("valid signature rejected")
+	}
+	if e.svc.VerifyCDNSignature("/movies/b.mkv", "v1", sig) {
+		t.Fatal("signature accepted for a different path")
+	}
+	if e.svc.VerifyCDNSignature("/movies/a.mkv", "v2", sig) {
+		t.Fatal("signature accepted for a different version")
+	}
+	if e.svc.VerifyCDNSignature("/movies/a.mkv", "v1", sig+"x") {
+		t.Fatal("tampered signature accepted")
+	}
+	if e.svc.VerifyCDNSignature("", "v1", sig) || e.svc.VerifyCDNSignature("/movies/a.mkv", "", sig) {
+		t.Fatal("empty inputs accepted")
+	}
+	// No timestamp in the payload, so the signature never expires.
+	if again := e.svc.CDNSignature("/movies/a.mkv", "v1"); again != sig {
+		t.Fatalf("signature is not stable: %q vs %q", again, sig)
+	}
+}

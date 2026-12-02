@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/Sakana-1314/MList/server/internal/cache"
+	"github.com/Sakana-1314/MList/server/internal/cdn"
 	"github.com/Sakana-1314/MList/server/internal/media"
 	"github.com/Sakana-1314/MList/server/internal/search"
 	"github.com/Sakana-1314/MList/server/internal/store"
@@ -344,6 +345,18 @@ type CacheStats struct {
 //
 // @Description 搜索索引状态
 type IndexStatus = search.Status
+
+// CDNStatus 是 CDN 缓存预热状态。
+//
+// @Description CDN 缓存预热状态
+type CDNStatus = cdn.Status
+
+// CDNWarmResponse 表示是否已开始一轮预热。
+//
+// @Description 预热触发结果
+type CDNWarmResponse struct {
+	Started bool `json:"started"` // 是否已开始（已有任务运行时为 false）
+}
 
 // CreateShareRequest 创建分享。
 //

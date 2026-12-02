@@ -1,0 +1,214 @@
+package cdn
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Sakana-1314/MList/server/internal/config"
+)
+
+type staticSigner struct{}
+
+func (staticSigner) CDNSignature(vpath, version string) string { return "sig-" + version }
+
+func TestVersionAndCacheName(t *testing.T) {
+	v := Version(1234, time.Unix(1700000000, 0))
+	if v != Version(1234, time.Unix(1700000000, 0)) {
+		t.Fatal("version is not stable")
+	}
+	if v == Version(1235, time.Unix(1700000000, 0)) {
+		t.Fatal("version ignores the size")
+	}
+	if v == Version(1234, time.Unix(1700000001, 0)) {
+		t.Fatal("version ignores the mtime")
+	}
+	// Cloudflare decides what it caches from the URL extension.
+	for name, want := range map[string]string{
+		"movie.mkv": "movie.mp4", "clip.mp4": "clip.mp4", "a.b.mov": "a.b.mp4", "noext": "noext.mp4",
+	} {
+		if got := CacheName(name); got != want {
+			t.Fatalf("CacheName(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// fakeEdge behaves like a Cloudflare edge: HEAD reports the cache state
+// without populating it, GET stores the object and reports a miss, and the
+// following requests report hits.
+type fakeEdge struct {
+	mu        sync.Mutex
+	cached    map[string]bool
+	getCalls  int32
+	dynamic   bool
+	lastQuery string
+	colo      string
+}
+
+func (f *fakeEdge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := r.URL.Path + "?" + r.URL.RawQuery
+	if r.Method == http.MethodGet {
+		atomic.AddInt32(&f.getCalls, 1)
+		f.lastQuery = r.URL.RawQuery
+	}
+	switch {
+	case f.dynamic:
+		w.Header().Set("cf-cache-status", "DYNAMIC")
+		w.WriteHeader(http.StatusOK)
+		return
+	case f.cached[key]:
+		w.Header().Set("cf-cache-status", "HIT")
+		w.Header().Set("cf-ray", "abc123"+f.colo)
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			fmt.Fprint(w, "video-bytes")
+		}
+	default:
+		w.Header().Set("cf-cache-status", "MISS")
+		if r.Method == http.MethodGet {
+			f.cached[key] = true
+			fmt.Fprint(w, "video-bytes")
+		}
+	}
+}
+
+func newWarmTest(t *testing.T) (*Service, *fakeEdge, *httptest.Server) {
+	t.Helper()
+	edge := &fakeEdge{cached: map[string]bool{}, colo: "-AMS"}
+	srv := httptest.NewServer(edge)
+	t.Cleanup(srv.Close)
+	cfg := config.CDNSettings{Domain: srv.URL, Concurrency: 1, TimeoutMinutes: 1}
+	svc, err := New(cfg, nil, staticSigner{}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.Stop)
+	return svc, edge, srv
+}
+
+func fileTarget(name string, body string) target {
+	return target{
+		VPath: "/bucket/" + name, Name: name,
+		Size: int64(len(body)), ModTime: time.Unix(1700000000, 0),
+	}
+}
+
+func TestWarmFileStoresAndVerifies(t *testing.T) {
+	svc, edge, _ := newWarmTest(t)
+	target := fileTarget("movie.mkv", "video-bytes")
+
+	svc.warmFile(context.Background(), target, nil)
+
+	rec := svc.stt.get(target.VPath)
+	if rec.Status != StatusCached {
+		t.Fatalf("record status = %q (%s)", rec.Status, rec.Error)
+	}
+	if got := rec.Nodes["direct"]; got != "HIT" {
+		t.Fatalf("node status = %q", got)
+	}
+	if !strings.Contains(edge.lastQuery, "path=%2Fbucket%2Fmovie.mkv") {
+		t.Fatalf("warmed URL lacks the virtual path: %q", edge.lastQuery)
+	}
+	if !strings.Contains(edge.lastQuery, "v=b-") || !strings.Contains(edge.lastQuery, "s=sig-") {
+		t.Fatalf("warmed URL lacks version/signature: %q", edge.lastQuery)
+	}
+
+	// A second pass finds the HIT and must not download the body again.
+	before := atomic.LoadInt32(&edge.getCalls)
+	svc.warmFile(context.Background(), target, nil)
+	if after := atomic.LoadInt32(&edge.getCalls); after != before {
+		t.Fatalf("cached file downloaded again: %d -> %d", before, after)
+	}
+}
+
+func TestWarmFileUncacheable(t *testing.T) {
+	svc, edge, _ := newWarmTest(t)
+	edge.dynamic = true
+	target := fileTarget("movie.mkv", "video-bytes")
+	svc.warmFile(context.Background(), target, nil)
+	rec := svc.stt.get(target.VPath)
+	if rec.Status != StatusUncacheable {
+		t.Fatalf("record status = %q, want uncacheable", rec.Status)
+	}
+	if rec.Nodes["direct"] != "DYNAMIC" {
+		t.Fatalf("node status = %q", rec.Nodes["direct"])
+	}
+}
+
+func TestStatusTotalsAndPersistence(t *testing.T) {
+	svc, _, _ := newWarmTest(t)
+	svc.warmFile(context.Background(), fileTarget("a.mkv", "video-bytes"), nil)
+	st := svc.Status()
+	if !st.Enabled || st.Totals.Cached != 1 || st.Recent[0].Path != "/bucket/a.mkv" {
+		t.Fatalf("status = %+v", st)
+	}
+	if len(st.Nodes) != 1 || st.Nodes[0].Address != "direct" || st.Nodes[0].Cached != 1 {
+		t.Fatalf("nodes = %+v", st.Nodes)
+	}
+	if err := svc.stt.save(); err != nil {
+		t.Fatal(err)
+	}
+	// Reload from disk: the warm record survives a restart.
+	reloaded := loadState(svc.stt.path)
+	if got := reloaded.get("/bucket/a.mkv"); got.Status != StatusCached {
+		t.Fatalf("reloaded record = %+v", got)
+	}
+}
+
+func TestResolverUsesDoHJSON(t *testing.T) {
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Accept"); got != "application/dns-json" {
+			t.Errorf("Accept = %q", got)
+		}
+		name, qtype := r.URL.Query().Get("name"), r.URL.Query().Get("type")
+		queries = append(queries, name+"/"+qtype)
+		switch {
+		case name == "cdn.example.com" && qtype == "A":
+			fmt.Fprint(w, `{"Status":0,"Answer":[{"name":"cdn.example.com.","type":1,"TTL":120,"data":"203.0.113.7"},{"name":"cdn.example.com.","type":1,"TTL":120,"data":"203.0.113.8"}]}`)
+		case name == "cdn.example.com" && qtype == "AAAA":
+			fmt.Fprint(w, `{"Status":0,"Answer":[{"name":"cdn.example.com.","type":28,"TTL":120,"data":"2001:db8::1"}]}`)
+		default:
+			fmt.Fprint(w, `{"Status":0}`)
+		}
+	}))
+	defer srv.Close()
+	r := NewResolver(srv.URL, false)
+	ips, err := r.Lookup(context.Background(), "cdn.example.com")
+	if err != nil || len(ips) != 2 || ips[0].String() != "203.0.113.7" || ips[1].String() != "203.0.113.8" {
+		t.Fatalf("Lookup = %v, %v", ips, err)
+	}
+	if len(queries) != 1 {
+		t.Fatalf("queries = %v (IPv6 must stay off)", queries)
+	}
+	// A second lookup is served from the TTL cache.
+	if _, err := r.Lookup(context.Background(), "cdn.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if len(queries) != 1 {
+		t.Fatalf("queries = %v (second lookup hit the network)", queries)
+	}
+
+	r6 := NewResolver(srv.URL, true)
+	ips, err = r6.Lookup(context.Background(), "cdn.example.com")
+	if err != nil || len(ips) != 3 || !ips[2].Is6() {
+		t.Fatalf("v6 Lookup = %v, %v", ips, err)
+	}
+}
+
+func TestColoOf(t *testing.T) {
+	if got := coloOf("a63b6a343e99d8cc-AMS"); got != "AMS" {
+		t.Fatalf("coloOf = %q", got)
+	}
+	if got := coloOf(""); got != "" {
+		t.Fatalf("coloOf empty = %q", got)
+	}
+}

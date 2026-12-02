@@ -352,7 +352,7 @@ func (a *API) publicShareList(c *gin.Context) {
 			entries = append(entries, relEntry(sh, e))
 		}
 	}
-	a.signEntries(entries)
+	a.signEntriesThumb(entries)
 	c.JSON(http.StatusOK, ListResponse{Path: rel, Writable: false, Entries: entries})
 }
 

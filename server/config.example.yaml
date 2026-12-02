@@ -91,5 +91,30 @@ search:
   # 使用文件系统事件增量更新。
   watch: true
 
+# CDN 缓存预热：把视频文件通过 CDN 域名请求一遍，让 Cloudflare 等
+# 边缘节点缓存下来。域名必须通过环境变量 MLIST_CDN_DOMAIN 配置
+# （例如 https://files.example.com），留空即关闭。签名永久有效，
+# 地址形如 /api/v1/cdn/raw/<文件名>.mp4?path=…&v=…&s=…，
+# 云厂商按 URL 末段的 .mp4 扩展名决定是否缓存并长期保留。
+cdn:
+  # 要扫描的虚拟路径，留空为全部桶。可被 MLIST_CDN_PATHS 覆盖（逗号分隔）。
+  paths: ["/"]
+  # 跳过超过该大小的视频（MB）。Cloudflare 单个对象上限约 512 MB，更大的
+  # 文件无法被缓存；0 表示不限制。可被 MLIST_CDN_MAX_FILE_MB 覆盖。
+  max_file_mb: 512
+  # 完整预热一遍的间隔（分钟，0 表示只在启动与手动触发时执行）。
+  # 可被 MLIST_CDN_INTERVAL_MINUTES 覆盖。
+  interval_minutes: 360
+  # 同时预热的文件数。可被 MLIST_CDN_CONCURRENCY 覆盖。
+  concurrency: 2
+  # DoH JSON 接口，用于解析 CDN 域名的全部 A/AAAA 记录，逐个边缘节点预热。
+  doh: "https://doh.pub/dns-query"
+  # 是否同时预热 IPv6 地址（服务器没有 IPv6 出口时保持 false）。
+  include_ipv6: false
+  # 单个文件下载的超时（分钟）。
+  timeout_minutes: 30
+  # 启动后延迟多少秒开始首轮预热，等 HTTP 服务与反代就绪。
+  start_delay_seconds: 30
+
 # 日志级别：debug / info / warn / error。
 log_level: info

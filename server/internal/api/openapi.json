@@ -266,6 +266,96 @@
         "title": "桶及其目录状态",
         "type": "object"
       },
+      "CDNStatus": {
+        "description": "CDN 缓存预热状态",
+        "properties": {
+          "concurrency": {
+            "description": "并发下载数",
+            "type": "integer"
+          },
+          "current": {
+            "description": "当前正在处理的文件",
+            "type": "string"
+          },
+          "doh": {
+            "description": "DoH JSON 接口",
+            "type": "string"
+          },
+          "domain": {
+            "description": "CDN 域名",
+            "type": "string"
+          },
+          "enabled": {
+            "description": "是否配置了 CDN 域名",
+            "type": "boolean"
+          },
+          "finished_at": {
+            "description": "上轮结束时间",
+            "type": "string"
+          },
+          "interval_minutes": {
+            "description": "预热周期（分钟，0 = 仅启动时与手动触发）",
+            "type": "integer"
+          },
+          "last_error": {
+            "description": "上轮错误",
+            "type": "string"
+          },
+          "max_file_mb": {
+            "description": "跳过超过该大小的视频（0 = 不限）",
+            "type": "integer"
+          },
+          "nodes": {
+            "description": "DoH 解析到的边缘节点",
+            "items": {
+              "$ref": "#/components/schemas/NodeStatus"
+            },
+            "type": "array",
+            "uniqueItems": false
+          },
+          "paths": {
+            "description": "预热的虚拟路径",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": false
+          },
+          "recent": {
+            "description": "最近处理的文件",
+            "items": {
+              "$ref": "#/components/schemas/FileStatus"
+            },
+            "type": "array",
+            "uniqueItems": false
+          },
+          "running": {
+            "description": "是否正在预热",
+            "type": "boolean"
+          },
+          "started_at": {
+            "description": "本轮开始时间",
+            "type": "string"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/Totals",
+            "description": "汇总统计"
+          }
+        },
+        "title": "CDN 缓存预热状态",
+        "type": "object"
+      },
+      "CDNWarmResponse": {
+        "description": "预热触发结果",
+        "properties": {
+          "started": {
+            "description": "是否已开始（已有任务运行时为 false）",
+            "type": "boolean"
+          }
+        },
+        "title": "预热触发结果",
+        "type": "object"
+      },
       "CacheCleanRequest": {
         "description": "清理缓存的请求体",
         "properties": {
@@ -435,6 +525,10 @@
       "Entry": {
         "description": "文件或目录条目",
         "properties": {
+          "cdn_url": {
+            "description": "CDNURL 是视频文件在 CDN 域名上的固定签名直链（未配置 CDN 或非视频时为空）。\n签名不过期，可长期缓存；文件内容变化时 URL 会随之改变。",
+            "type": "string"
+          },
           "is_dir": {
             "description": "是否为目录",
             "type": "boolean"
@@ -498,6 +592,40 @@
           }
         },
         "title": "错误响应",
+        "type": "object"
+      },
+      "FileStatus": {
+        "description": "单个视频的预热结果",
+        "properties": {
+          "checked_at": {
+            "description": "本次检查时间",
+            "type": "string"
+          },
+          "error": {
+            "description": "失败或不可缓存的原因",
+            "type": "string"
+          },
+          "nodes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "各节点地址 -> cf-cache-status",
+            "type": "object"
+          },
+          "path": {
+            "description": "视频的虚拟路径",
+            "type": "string"
+          },
+          "size": {
+            "description": "文件大小（字节）",
+            "type": "integer"
+          },
+          "status": {
+            "description": "预热结果：cached 已缓存、uncacheable 不可缓存、failed 失败",
+            "type": "string"
+          }
+        },
+        "title": "单个视频的预热结果",
         "type": "object"
       },
       "Grant": {
@@ -696,6 +824,37 @@
         "title": "新建目录的请求体",
         "type": "object"
       },
+      "NodeStatus": {
+        "description": "CDN 边缘节点状态",
+        "properties": {
+          "address": {
+            "description": "节点地址（DoH 解析得到的 A/AAAA 记录）",
+            "type": "string"
+          },
+          "cached": {
+            "description": "已确认缓存的视频数",
+            "type": "integer"
+          },
+          "colo": {
+            "description": "Cloudflare 机房代码（取自 cf-ray 后缀）",
+            "type": "string"
+          },
+          "failed": {
+            "description": "最近一次预热失败的视频数",
+            "type": "integer"
+          },
+          "last_status": {
+            "description": "最近一次响应的 cf-cache-status",
+            "type": "string"
+          },
+          "last_time": {
+            "description": "最近一次请求时间",
+            "type": "string"
+          }
+        },
+        "title": "CDN 边缘节点状态",
+        "type": "object"
+      },
       "PasswordRequest": {
         "description": "修改自己密码的请求体",
         "properties": {
@@ -870,6 +1029,10 @@
       "SearchResult": {
         "description": "单条搜索结果",
         "properties": {
+          "cdn_url": {
+            "description": "CDNURL 是视频文件在 CDN 域名上的固定签名直链（未配置 CDN 或非视频时为空）。\n签名不过期，可长期缓存；文件内容变化时 URL 会随之改变。",
+            "type": "string"
+          },
           "is_dir": {
             "description": "是否为目录",
             "type": "boolean"
@@ -1225,6 +1388,41 @@
           }
         },
         "title": "创建访问令牌的响应，含一次性的令牌明文",
+        "type": "object"
+      },
+      "Totals": {
+        "description": "预热统计",
+        "properties": {
+          "bytes_warmed": {
+            "description": "累计下载并写入 CDN 的字节数",
+            "type": "integer"
+          },
+          "cached": {
+            "description": "已在所有节点确认缓存",
+            "type": "integer"
+          },
+          "failed": {
+            "description": "预热失败",
+            "type": "integer"
+          },
+          "files": {
+            "description": "已发现的视频文件数",
+            "type": "integer"
+          },
+          "pending": {
+            "description": "尚未检查",
+            "type": "integer"
+          },
+          "skipped": {
+            "description": "超过大小上限而跳过的视频数",
+            "type": "integer"
+          },
+          "uncacheable": {
+            "description": "CDN 明确不缓存（cf-cache-status 为 DYNAMIC/BYPASS）",
+            "type": "integer"
+          }
+        },
+        "title": "预热统计",
         "type": "object"
       },
       "TranscodeRequest": {
@@ -1912,6 +2110,88 @@
         ]
       }
     },
+    "/admin/cdn": {
+      "get": {
+        "description": "返回 CDN 域名、预热范围、DoH 解析到的边缘节点、各文件的缓存结果与最近进度。需要管理员权限。",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CDNStatus"
+                }
+              }
+            },
+            "description": "CDN 预热状态"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "需要管理员权限"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "获取 CDN 预热状态",
+        "tags": [
+          "管理"
+        ]
+      }
+    },
+    "/admin/cdn/warm": {
+      "post": {
+        "description": "在后台开始一轮视频预热，接口立即返回；已有任务在运行时 started 为 false。需要管理员权限。",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CDNWarmResponse"
+                }
+              }
+            },
+            "description": "是否已开始"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "未配置 CDN 域名"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "需要管理员权限"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "立即预热 CDN",
+        "tags": [
+          "管理"
+        ]
+      }
+    },
     "/admin/search/reindex": {
       "post": {
         "description": "在后台重建全部搜索索引，接口立即返回，不等待构建完成。需要管理员权限。",
@@ -2435,6 +2715,95 @@
         "summary": "修改密码",
         "tags": [
           "认证"
+        ]
+      }
+    },
+    "/cdn/raw/{name}": {
+      "get": {
+        "description": "公开接口，无需登录。凭服务端签发的固定签名读取视频文件，供 CDN 回源与缓存；\n签名不包含时间戳、永久有效，但绑定文件内容版本（大小与修改时间），文件变化后 URL 随之改变。\n响应带 Cache-Control: public 与长 max-age，Cloudflare 会按 URL 末段的扩展名缓存整个对象；\n支持 Range 请求，播放器拖动进度时由边缘节点直接返回部分内容。",
+        "parameters": [
+          {
+            "description": "文件名，仅用于让 CDN 按扩展名缓存，服务端只使用 path 参数",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "视频文件的虚拟路径（桶名/相对路径）",
+            "in": "query",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "内容版本，由文件大小与修改时间生成",
+            "in": "query",
+            "name": "v",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "服务端对路径与版本的签名",
+            "in": "query",
+            "name": "s",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "完整的视频文件内容"
+          },
+          "206": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Range 请求命中的部分内容"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "签名无效，或文件已变化（版本不匹配）"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "CDN 未配置，或文件不存在"
+          }
+        },
+        "summary": "读取 CDN 视频直链",
+        "tags": [
+          "媒体"
         ]
       }
     },

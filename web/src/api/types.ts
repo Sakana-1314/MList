@@ -19,6 +19,8 @@ export interface Entry {
   thumb: string
   /** 服务端对 thumb 的签名，用于请求预览图 */
   thumb_sig: string
+  /** 视频在 CDN 上的固定签名直链；未配置 CDN 时为空。签名不过期，可长期缓存。 */
+  cdn_url?: string
 }
 
 export interface ListResponse {

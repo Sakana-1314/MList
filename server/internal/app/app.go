@@ -15,6 +15,7 @@ import (
 	"github.com/Sakana-1314/MList/server/internal/api"
 	"github.com/Sakana-1314/MList/server/internal/auth"
 	"github.com/Sakana-1314/MList/server/internal/cache"
+	"github.com/Sakana-1314/MList/server/internal/cdn"
 	"github.com/Sakana-1314/MList/server/internal/config"
 	"github.com/Sakana-1314/MList/server/internal/media"
 	"github.com/Sakana-1314/MList/server/internal/search"
@@ -34,6 +35,7 @@ type App struct {
 	cache   *cache.Manager
 	media   *media.Service
 	search  *search.Indexer
+	cdn     *cdn.Service
 	dav     *webdav.Server
 	s3      *s3.Server
 	smb     *smb.Manager
@@ -80,6 +82,13 @@ func New(cfg *config.Config, version string) (*App, error) {
 	a.search = search.New(st, cfg.Search)
 	// Directory entries show the total size of their files, taken from the index.
 	vfs.DirSize = a.search.DirSize
+	// The CDN warmer signs the URLs it fetches; the signature itself never
+	// expires, which is what allows Cloudflare to cache the objects long-term.
+	cdnSvc, err := cdn.New(cfg.CDN, st, au, cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	a.cdn = cdnSvc
 	a.dav = webdav.New(auth.NewBasic(au), a.newFS, func() bool { return cfg.Services.WebDAVEnabled })
 	a.s3 = s3.New(au, a.newFS, cfg.DataDir)
 	a.smb = smb.New(cfg.SMB, cfg.Services, cfg.DataDir, st)
@@ -198,7 +207,7 @@ func (a *App) buildHandler() http.Handler {
 	r.Use(gin.Recovery(), requestLogger())
 	api.Register(r, api.Deps{
 		Config: a.cfg, Store: a.store, Auth: a.auth, Media: a.media, Cache: a.cache, Search: a.search,
-		NewFS: a.newFS, Services: a, Version: a.version,
+		CDN: a.cdn, NewFS: a.newFS, Services: a, Version: a.version,
 	})
 	ui := webui.Handler()
 	r.NoRoute(func(c *gin.Context) {
@@ -254,6 +263,7 @@ func (a *App) Run(ctx context.Context) error {
 	a.search.Start()
 	a.applyServices()
 	a.bg.Go(a.syncLoop)
+	a.cdn.Start()
 
 	srv := &http.Server{Addr: a.cfg.Listen, Handler: a.handler, ReadHeaderTimeout: 30 * time.Second}
 	errc := make(chan error, 1)
@@ -282,6 +292,7 @@ func (a *App) Run(ctx context.Context) error {
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		close(a.stop)
+		a.cdn.Stop()
 		a.bg.Wait()
 		a.s3.Close()
 		a.smb.Close()

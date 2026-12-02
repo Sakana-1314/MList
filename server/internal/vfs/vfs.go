@@ -282,6 +282,9 @@ type Entry struct {
 	Thumb string `json:"thumb"`
 	// ThumbSig 是服务端对 Thumb 的签名，供 /media/thumb 校验。
 	ThumbSig string `json:"thumb_sig"`
+	// CDNURL 是视频文件在 CDN 域名上的固定签名直链（未配置 CDN 或非视频时为空）。
+	// 签名不过期，可长期缓存；文件内容变化时 URL 会随之改变。
+	CDNURL string `json:"cdn_url,omitempty"`
 }
 
 func NewEntry(vpath, real string, fi fs.FileInfo, writable bool) Entry {
