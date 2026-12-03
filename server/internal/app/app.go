@@ -84,7 +84,7 @@ func New(cfg *config.Config, version string) (*App, error) {
 	vfs.DirSize = a.search.DirSize
 	// The CDN warmer signs the URLs it fetches; the signature itself never
 	// expires, which is what allows Cloudflare to cache the objects long-term.
-	cdnSvc, err := cdn.New(cfg.CDN, st, au, cfg.DataDir)
+	cdnSvc, err := cdn.New(cfg.CDN, st, au, a.media, cfg.DataDir)
 	if err != nil {
 		return nil, err
 	}

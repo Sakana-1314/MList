@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Sakana-1314/MList/server/internal/config"
+	"github.com/Sakana-1314/MList/server/internal/media"
 	"github.com/Sakana-1314/MList/server/internal/store"
 )
 
@@ -84,7 +85,7 @@ func newWarmTest(t *testing.T) (*Service, *fakeEdge, *httptest.Server) {
 	srv := httptest.NewServer(edge)
 	t.Cleanup(srv.Close)
 	cfg := config.CDNSettings{Domain: srv.URL, Concurrency: 1, TimeoutMinutes: 1}
-	svc, err := New(cfg, nil, staticSigner{}, t.TempDir())
+	svc, err := New(cfg, nil, staticSigner{}, nil, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,20 +93,24 @@ func newWarmTest(t *testing.T) (*Service, *fakeEdge, *httptest.Server) {
 	return svc, edge, srv
 }
 
-func fileTarget(name string, body string) target {
+func fileTarget(t *testing.T, svc *Service, name string, body string) target {
+	t.Helper()
+	vp := "/bucket/" + name
+	version := Version(int64(len(body)), time.Unix(1700000000, 0))
 	return target{
-		VPath: "/bucket/" + name, Name: name,
-		Size: int64(len(body)), ModTime: time.Unix(1700000000, 0),
+		Key:  vp,
+		URL:  svc.urlFor(vp, name, version, staticSigner{}.CDNSignature(vp, version)),
+		Size: int64(len(body)),
 	}
 }
 
 func TestWarmFileStoresAndVerifies(t *testing.T) {
 	svc, edge, _ := newWarmTest(t)
-	target := fileTarget("movie.mkv", "video-bytes")
+	target := fileTarget(t, svc, "movie.mkv", "video-bytes")
 
 	svc.warmFile(context.Background(), target, nil)
 
-	rec := svc.stt.get(target.VPath)
+	rec := svc.stt.get(target.Key)
 	if rec.Status != StatusCached {
 		t.Fatalf("record status = %q (%s)", rec.Status, rec.Error)
 	}
@@ -133,9 +138,9 @@ func TestWarmFileStoresAndVerifies(t *testing.T) {
 func TestWarmFileUncacheable(t *testing.T) {
 	svc, edge, _ := newWarmTest(t)
 	edge.dynamic = true
-	target := fileTarget("movie.mkv", "video-bytes")
+	target := fileTarget(t, svc, "movie.mkv", "video-bytes")
 	svc.warmFile(context.Background(), target, nil)
-	rec := svc.stt.get(target.VPath)
+	rec := svc.stt.get(target.Key)
 	if rec.Status != StatusUncacheable {
 		t.Fatalf("record status = %q, want uncacheable", rec.Status)
 	}
@@ -146,7 +151,7 @@ func TestWarmFileUncacheable(t *testing.T) {
 
 func TestStatusTotalsAndPersistence(t *testing.T) {
 	svc, _, _ := newWarmTest(t)
-	svc.warmFile(context.Background(), fileTarget("a.mkv", "video-bytes"), nil)
+	svc.warmFile(context.Background(), fileTarget(t, svc, "a.mkv", "video-bytes"), nil)
 	st := svc.Status()
 	if !st.Enabled || st.Totals.Cached != 1 || st.Recent[0].Path != "/bucket/a.mkv" {
 		t.Fatalf("status = %+v", st)
@@ -249,7 +254,7 @@ func TestCollectDedupesNestedBuckets(t *testing.T) {
 
 	svc, err := New(config.CDNSettings{
 		Domain: "https://cdn.example.com", MaxFileMB: 1, Concurrency: 1, TimeoutMinutes: 1,
-	}, st, staticSigner{}, dir)
+	}, st, staticSigner{}, nil, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +267,7 @@ func TestCollectDedupesNestedBuckets(t *testing.T) {
 	}
 	got := map[string]int64{}
 	for _, tg := range targets {
-		got[tg.VPath] = tg.Size
+		got[tg.Key] = tg.Size
 	}
 	want := map[string]int64{
 		"/课程/a.mp4":     10, // nested bucket wins over /磁盘/course/a.mp4
@@ -276,5 +281,44 @@ func TestCollectDedupesNestedBuckets(t *testing.T) {
 		if got[p] != size {
 			t.Fatalf("targets = %+v, want %+v", got, want)
 		}
+	}
+}
+
+// fakeHLS provides a transcoded session with two produced segments.
+type fakeHLS struct {
+	version string
+	targets []media.HLSWarmTarget
+}
+
+func (f *fakeHLS) HLSWarmTargets() []media.HLSWarmTarget { return f.targets }
+func (f *fakeHLS) HLSVersion(string) (string, bool)      { return f.version, true }
+
+func TestCollectHLSIncludesPlaylistAndSegments(t *testing.T) {
+	edge := &fakeEdge{cached: map[string]bool{}}
+	srv := httptest.NewServer(edge)
+	t.Cleanup(srv.Close)
+	hls := &fakeHLS{version: "h5-6", targets: []media.HLSWarmTarget{{
+		ID: "0123456789abcdef01234567", VPath: "/bucket/movie.mkv",
+		Segments: []media.HLSSegment{{Index: 0, Size: 11}, {Index: 1, Size: 12}},
+	}}}
+	svc, err := New(config.CDNSettings{Domain: srv.URL, Concurrency: 1, TimeoutMinutes: 1}, nil, staticSigner{}, hls, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.Stop)
+	targets := svc.collectHLS(context.Background())
+	if len(targets) != 3 {
+		t.Fatalf("targets = %+v", targets)
+	}
+	for _, tg := range targets {
+		if !strings.Contains(tg.URL, "/api/v1/media/hls/0123456789abcdef01234567/") {
+			t.Fatalf("url = %q", tg.URL)
+		}
+		if !strings.Contains(tg.URL, "v=h5-6") || !strings.Contains(tg.URL, "s=sig-") {
+			t.Fatalf("url lacks signed query: %q", tg.URL)
+		}
+	}
+	if targets[1].Key != "hls:0123456789abcdef01234567/0.ts" || targets[1].Size != 11 {
+		t.Fatalf("segment target = %+v", targets[1])
 	}
 }

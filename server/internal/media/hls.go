@@ -57,10 +57,40 @@ var Qualities = map[string]struct {
 	Height  int
 	Bitrate int // kbit/s
 }{
-	"original": {0, 8000},
-	"1080p":    {1080, 6000},
-	"720p":     {720, 3000},
-	"480p":     {480, 1200},
+	"original": {0, 10000},
+	"1080p":    {1080, 10000},
+	"720p":     {720, 5000},
+	"480p":     {480, 2000},
+}
+
+// Bitrates are the only video bitrates a transcode session may request (kbit/s).
+// Keeping the list short keeps the cache small: each value is a separate
+// session directory, and a fixed set is easier to warm into the CDN.
+var Bitrates = []int{2000, 5000, 10000}
+
+// ValidBitrate reports whether kbit/s is one of Bitrates.
+func ValidBitrate(b int) bool { return slices.Contains(Bitrates, b) }
+
+// pickBitrate snaps b to the closest allowed bitrate. 0 keeps 0 (quality
+// default); other values are clamped into the allowed list.
+func pickBitrate(b int) int {
+	if b == 0 {
+		return 0
+	}
+	best := Bitrates[0]
+	for _, v := range Bitrates {
+		if abs(v-b) < abs(best-b) {
+			best = v
+		}
+	}
+	return best
+}
+
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // Output codecs. Only codecs that browsers can play from MPEG-TS segments
@@ -69,12 +99,6 @@ var Qualities = map[string]struct {
 const (
 	CodecH264 = "h264"
 	CodecH265 = "h265"
-)
-
-// Bitrate bounds (kbit/s) accepted for an explicitly requested bitrate.
-const (
-	MinBitrate = 200
-	MaxBitrate = 80000
 )
 
 // TranscodeOptions selects what a transcode session produces.
@@ -264,8 +288,10 @@ func (s *Service) CreateSession(ctx context.Context, userID uint, username, real
 	if !slices.Contains(s.Codecs(), codec) {
 		return nil, ErrUnsupportedCodec
 	}
+	// Only the fixed bitrates are allowed; other values are rejected so a
+	// client cannot create an unbounded number of cache directories.
 	bitrate := opts.Bitrate
-	if bitrate != 0 && (bitrate < MinBitrate || bitrate > MaxBitrate) {
+	if bitrate != 0 && !ValidBitrate(bitrate) {
 		return nil, ErrInvalidBitrate
 	}
 	mi, err := s.Probe(ctx, real, fi.ModTime(), fi.Size())
@@ -312,6 +338,7 @@ func (s *Service) CreateSession(ctx context.Context, userID uint, username, real
 	se.users[userID] = username
 	se.lastAccess = time.Now()
 	se.mu.Unlock()
+	s.recordHLS(se)
 	return se, nil
 }
 
@@ -870,8 +897,13 @@ func (s *Service) hlsArgs(se *hlsSession, n int, encoder, preset, dir string) []
 		args = append(args, rate...)
 		// Closed GOPs and no scene cuts: forced keyframes must be IDR frames
 		// so every segment starts decodable.
-		args = append(args, "-profile:v", "main", "-g", gop,
-			"-x265-params", "log-level=error:open-gop=0:scenecut=0:keyint="+gop+":min-keyint="+gop)
+		// Closed GOPs, no scene cuts and no B-frames: forced keyframes must be
+		// IDR frames so every segment starts decodable, and the reordering
+		// delay of B-frames would shift a run's first frame past its boundary.
+		// keyint is left at the encoder default: pinning it makes x265 ignore
+		// -force_key_frames and place IDRs on its own grid instead.
+		args = append(args, "-profile:v", "main", "-g", gop, "-bf", "0",
+			"-x265-params", "log-level=error:open-gop=0:scenecut=0:bframes=0")
 	default:
 		filters = append(filters, "format=yuv420p")
 		args = append(args, "-c:v", "libx264", "-preset", preset)
@@ -970,6 +1002,7 @@ func (m *hlsManager) isActive(id string) bool {
 }
 
 func (m *hlsManager) forget(id string) {
+	m.svc.forgetHLS(id)
 	m.jobMu.Lock()
 	defer m.jobMu.Unlock()
 	m.mu.Lock()

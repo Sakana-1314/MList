@@ -2,11 +2,13 @@ package app
 
 import (
 	"net/url"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Sakana-1314/MList/server/internal/config"
+	"github.com/Sakana-1314/MList/server/internal/media"
 )
 
 // TestCDNRawRoute covers the permanent signed URL handed out for videos: it
@@ -111,5 +113,60 @@ func TestCDNRawRoute(t *testing.T) {
 	expect(t, rec, 200)
 	if st := decode[obj](t, rec); st["enabled"] != true || st["domain"] != "https://cdn.example.test" {
 		t.Fatalf("admin status = %+v", st)
+	}
+}
+
+// TestSignedHLS covers the signed HLS routes: the CDN can fetch the playlist
+// and already-produced segments without a session, and they carry public cache
+// headers; unproduced segments and forged signatures are rejected.
+func TestSignedHLS(t *testing.T) {
+	e := newEnv(t, func(c *config.Config) { c.CDN.Domain = "https://cdn.example.test" })
+	alice := e.alice()
+	if !e.a.media.HasFFmpeg() {
+		t.Skip("ffmpeg/ffprobe not installed")
+	}
+	clip := filepath.Join(e.rw, "clip.mp4")
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=25",
+		"-f", "lavfi", "-i", "sine=duration=3", "-shortest", "-pix_fmt", "yuv420p", clip).CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg: %v %s", err, out)
+	}
+	rec := e.do("POST", "/api/v1/media/transcode", alice, obj{"path": "/可写/clip.mp4", "quality": "480p", "bitrate": 2000})
+	expect(t, rec, 200)
+	id := decode[obj](t, rec)["id"].(string)
+	// Produce segment 0 so there is something to serve.
+	expect(t, e.do("GET", "/api/v1/media/hls/"+id+"/0.ts", alice, nil), 200)
+
+	version, ok := e.a.media.HLSVersion(id)
+	if !ok {
+		t.Fatal("session has no version")
+	}
+	sig := e.a.auth.CDNSignature(media.HLSPlaylistPath(id), version)
+	plURL := "/api/v1/media/hls/" + id + "/index.m3u8?v=" + q(version) + "&s=" + q(sig)
+	rec = e.do("GET", plURL, "", nil) // no session: the signature is the credential
+	expect(t, rec, 200)
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "public") {
+		t.Fatalf("playlist Cache-Control = %q", cc)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "0.ts?v="+version) || !strings.Contains(body, "&s="+sig) {
+		t.Fatalf("signed playlist = %s", body)
+	}
+	segURL := "/api/v1/media/hls/" + id + "/0.ts?v=" + q(version) + "&s=" + q(sig)
+	rec = e.do("GET", segURL, "", nil)
+	expect(t, rec, 200)
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "public, max-age") {
+		t.Fatalf("segment Cache-Control = %q", cc)
+	}
+	if rec.Header().Get("Content-Type") != "video/mp2t" {
+		t.Fatalf("segment Content-Type = %q", rec.Header().Get("Content-Type"))
+	}
+	// Segments that were never produced are not served through a signature.
+	expect(t, e.do("GET", "/api/v1/media/hls/"+id+"/999.ts?v="+q(version)+"&s="+q(sig), "", nil), 404)
+	// A forged signature falls back to credential auth, which fails.
+	expect(t, e.do("GET", "/api/v1/media/hls/"+id+"/index.m3u8?v="+q(version)+"&s=bogus", "", nil), 401)
+	// The normal (session) path still works and stays private.
+	rec = e.do("GET", "/api/v1/media/hls/"+id+"/index.m3u8", alice, nil)
+	expect(t, rec, 200)
+	if cc := rec.Header().Get("Cache-Control"); strings.Contains(cc, "public") {
+		t.Fatalf("authenticated playlist is publicly cacheable: %q", cc)
 	}
 }

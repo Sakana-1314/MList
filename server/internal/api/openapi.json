@@ -803,7 +803,7 @@
             "uniqueItems": false
           },
           "transcode_codecs": {
-            "description": "服务器可以转码输出的视频编码（h264、h265），取决于 ffmpeg 的编码器",
+            "description": "服务器可以转码输出的视频编码：目前只有 h265（需要 ffmpeg 支持 HEVC 编码）；为空表示不能转码",
             "items": {
               "type": "string"
             },
@@ -1441,13 +1441,17 @@
             "type": "integer"
           },
           "bitrate": {
-            "description": "视频码率（kbps），200 至 80000；0 或省略表示按画质自动选择",
+            "description": "视频码率（kbps），只能是 2000、5000 或 10000；省略时按画质档的默认码率",
+            "enum": [
+              2000,
+              5000,
+              10000
+            ],
             "type": "integer"
           },
           "codec": {
-            "description": "输出视频编码；省略时服务器支持 HEVC 则用 h265，否则 h264。可用值见 MediaInfoResponse.transcode_codecs",
+            "description": "输出视频编码，只有 h265；省略即 h265",
             "enum": [
-              "h264",
               "h265"
             ],
             "type": "string"
@@ -3551,13 +3555,29 @@
     },
     "/media/hls/{id}/index.m3u8": {
       "get": {
-        "description": "返回该会话的 m3u8 播放列表；分片在请求时按需转码。",
+        "description": "返回该会话的 m3u8 播放列表；分片在请求时按需转码。\n除了登录凭据，也接受服务端签发的永久签名（v 与 s），此时分片 URL 会携带同样的签名，\n并把响应标记为可公开缓存，供 CDN 缓存转码结果。签名请求不要求该会话属于当前用户。",
         "parameters": [
           {
             "description": "转码会话 ID",
             "in": "path",
             "name": "id",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "内容版本（CDN 直链使用）",
+            "in": "query",
+            "name": "v",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "服务端签发的永久签名（CDN 直链使用，与 v 配对）",
+            "in": "query",
+            "name": "s",
             "schema": {
               "type": "string"
             }
@@ -3582,7 +3602,7 @@
                 }
               }
             },
-            "description": "未登录或会话已失效"
+            "description": "未登录或会话已失效，且未提供有效签名"
           },
           "404": {
             "content": {
@@ -3608,7 +3628,7 @@
     },
     "/media/hls/{id}/{file}": {
       "get": {
-        "description": "返回 MPEG-TS 分片数据，首次请求时按需转码并缓存。",
+        "description": "返回 MPEG-TS 分片数据，首次请求时按需转码并缓存。\n除了登录凭据，也接受服务端签发的永久签名（v 与 s）：签名请求只返回已生成的分片，\n不触发转码，并把响应标记为可公开缓存，供 CDN 缓存转码结果。",
         "parameters": [
           {
             "description": "转码会话 ID",
@@ -3624,6 +3644,22 @@
             "in": "path",
             "name": "file",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "内容版本（CDN 直链使用）",
+            "in": "query",
+            "name": "v",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "服务端签发的永久签名（CDN 直链使用，与 v 配对）",
+            "in": "query",
+            "name": "s",
             "schema": {
               "type": "string"
             }
@@ -3648,7 +3684,7 @@
                 }
               }
             },
-            "description": "未登录或会话已失效"
+            "description": "未登录或会话已失效，且未提供有效签名"
           },
           "404": {
             "content": {
@@ -3674,7 +3710,7 @@
     },
     "/media/info": {
       "get": {
-        "description": "用 ffprobe 探测媒体文件，返回时长、码率、视频/音频/字幕轨道，以及浏览器能否直接播放（direct_play）。\ntranscode_codecs 列出服务器可以转码输出的视频编码。",
+        "description": "用 ffprobe 探测媒体文件，返回时长、码率、视频/音频/字幕轨道，以及浏览器能否直接播放（direct_play）。\ntranscode_codecs 列出服务器可以转码输出的视频编码（只有 h265，为空表示该服务器不能转码）。",
         "parameters": [
           {
             "description": "媒体文件的虚拟路径",
@@ -3872,7 +3908,7 @@
     },
     "/media/transcode": {
       "post": {
-        "description": "为视频创建 HLS 会话，分片按需转码。\nquality 可选 original、1080p、720p、480p；bitrate 为视频码率（kbps，0 为自动）；codec 为输出编码 h264 或 h265（省略时默认 h265，服务器不支持 HEVC 时为 h264）。\naudio_track 为音轨序号。返回会话 ID 与播放列表地址。",
+        "description": "为视频创建 HLS 会话，分片按需转码。\nquality 可选 original、1080p、720p、480p；bitrate 为视频码率，只能是 2000、5000、10000（kbps），省略时用画质档的默认码率；codec 只有 h265（输出统一为 HEVC）。\naudio_track 为音轨序号。返回会话 ID 与播放列表地址。",
         "requestBody": {
           "content": {
             "application/json": {

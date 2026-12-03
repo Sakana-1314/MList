@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/Sakana-1314/MList/server/internal/auth"
+	"github.com/Sakana-1314/MList/server/internal/media"
 	"github.com/Sakana-1314/MList/server/internal/store"
 	"github.com/Sakana-1314/MList/server/internal/vfs"
 )
@@ -41,6 +42,27 @@ func (a *API) resolveCredential(c *gin.Context) bool {
 
 // authenticate resolves the bearer token, access_token query parameter or session cookie.
 func (a *API) authenticate(c *gin.Context) {
+	if a.resolveCredential(c) {
+		c.Next()
+	}
+}
+
+// authenticateHLS also accepts the permanent CDN signature on the HLS routes.
+// The signature is issued for the session's playlist path and reused by its
+// segment URLs, so one signed playlist makes the whole ladder cacheable.
+func (a *API) authenticateHLS(c *gin.Context) {
+	id := c.Param("id")
+	version, sig := c.Query("v"), c.Query("s")
+	if id != "" && version != "" && sig != "" &&
+		a.Auth.VerifyCDNSignature(media.HLSPlaylistPath(id), version, sig) {
+		// The version encodes the session shape; a stale one must not keep
+		// serving a ladder that no longer matches the cached playlist.
+		if cur, ok := a.Media.HLSVersion(id); ok && cur == version {
+			c.Set(ctxSignedVersion, version)
+			c.Next()
+			return
+		}
+	}
 	if a.resolveCredential(c) {
 		c.Next()
 	}

@@ -8,7 +8,7 @@ import { fsApi } from '@/api/fs'
 import { mediaApi } from '@/api/media'
 import { buildUrl, withToken } from '@/api/http'
 import { getToken } from '@/api/token'
-import { usePrefsStore, type VideoCodec } from '@/stores/prefs'
+import { usePrefsStore } from '@/stores/prefs'
 import { baseName } from '@/utils/path'
 import { formatBitrate, formatDuration } from '@/utils/format'
 
@@ -44,21 +44,22 @@ function defaultQuality(m: MediaInfo | null): Quality {
 
 const qualityOptions = computed<SelectOption[]>(() => {
   const h = info.value?.video?.height ?? 0
+  const canTranscode = transcodePlayable
   const opts: SelectOption[] = [
     { label: '原画直连', value: 'direct', disabled: audioTrack.value !== 0 },
-    { label: '原画（转码）', value: 'original' },
-    { label: '1080p', value: '1080p', disabled: h > 0 && h < 1000 },
-    { label: '720p', value: '720p', disabled: h > 0 && h < 700 },
-    { label: '480p', value: '480p' },
+    { label: '原画（转码）', value: 'original', disabled: !canTranscode },
+    { label: '1080p', value: '1080p', disabled: !canTranscode || (h > 0 && h < 1000) },
+    { label: '720p', value: '720p', disabled: !canTranscode || (h > 0 && h < 700) },
+    { label: '480p', value: '480p', disabled: !canTranscode },
   ]
   return opts
 })
 
-// 转码码率（kbps）；0 表示按画质自动选择
-const BITRATES = [0, 20000, 12000, 8000, 6000, 4000, 2000, 1000, 500]
+// 转码码率（kbps）：只保留这三档，与服务端一致（每档对应一份独立缓存）
+const BITRATES = [2000, 5000, 10000]
 const bitrateOptions: SelectOption[] = BITRATES.map((k) => ({
   value: k,
-  label: k === 0 ? '码率自动' : k >= 1000 ? `${k / 1000} Mbps` : `${k} kbps`,
+  label: `${k / 1000} Mbps`,
 }))
 
 // 浏览器能否解码 HEVC：转码分片经 hls.js（MSE）播放，因此以 MSE 的支持为准。
@@ -74,20 +75,11 @@ function browserPlaysHevc(): boolean {
 }
 const hevcPlayable = browserPlaysHevc()
 
-/** 服务器能编码、浏览器也能解码 HEVC 时才提供 H.265 */
-const hevcAvailable = computed(() => hevcPlayable && (info.value?.transcode_codecs ?? []).includes('h265'))
-
-const codecOptions = computed<SelectOption[]>(() => [
-  ...(hevcAvailable.value ? [{ value: 'h265', label: 'H.265 / HEVC' }] : []),
-  { value: 'h264', label: 'H.264' },
-])
-
-/** 实际使用的编码：默认 HEVC；所选编码不可用时回退到可用的默认编码 */
-const codec = computed<VideoCodec>(() => {
-  const pref = prefs.transcodeCodec
-  if (pref === 'h264' || (pref === 'h265' && hevcAvailable.value)) return pref
-  return hevcAvailable.value ? 'h265' : 'h264'
-})
+/**
+ * 转码只输出 HEVC（服务端亦如此），因此浏览器无法解码 HEVC 时不能播放转码版本：
+ * 画质下拉里的转码档会被禁用，只保留原画直连。
+ */
+const transcodePlayable = hevcPlayable
 
 const transcoding = computed(() => mode.value !== 'direct' || audioTrack.value !== 0)
 
@@ -186,7 +178,7 @@ async function apply(startAt = 0, recreating = false): Promise<void> {
       path: props.entry.path,
       quality,
       bitrate: prefs.videoBitrate,
-      codec: codec.value,
+      codec: 'h265',
       audio_track: audioTrack.value,
     })
     if (seq !== applySeq || disposed) {
@@ -263,11 +255,6 @@ function onBitrateChange(k: number): void {
   if (transcoding.value) void apply(currentTime())
 }
 
-function onCodecChange(c: VideoCodec): void {
-  prefs.transcodeCodec = c
-  if (transcoding.value) void apply(currentTime())
-}
-
 function onAudioChange(i: number): void {
   audioTrack.value = i
   if (i !== 0 && mode.value === 'direct') mode.value = defaultQuality(info.value)
@@ -285,14 +272,14 @@ function onVideoError(): void {
       void v.play().catch(() => {})
       return
     }
-    if (!fallbackTried) {
+    if (!fallbackTried && transcodePlayable) {
       fallbackTried = true
       message.info('浏览器无法直接播放该视频，已切换为转码播放')
       const t = v.currentTime
       mode.value = defaultQuality(info.value)
       void apply(t)
     } else {
-      error.value = '视频无法播放'
+      error.value = transcodePlayable ? '视频无法播放' : '浏览器无法播放该视频（转码仅输出 H.265）'
     }
   }
 }
@@ -459,16 +446,7 @@ onBeforeUnmount(() => {
         @update:value="onBitrateChange"
       />
       <n-select
-        v-if="transcoding && codecOptions.length > 1"
-        class="sel"
-        size="small"
-        :value="codec"
-        :options="codecOptions"
-        :consistent-menu-width="false"
-        @update:value="onCodecChange"
-      />
-      <n-select
-        v-if="audioOptions.length > 1"
+        v-if="transcodePlayable && audioOptions.length > 1"
         class="sel"
         size="small"
         :value="audioTrack"
