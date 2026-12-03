@@ -293,9 +293,9 @@
             "description": "上轮结束时间",
             "type": "string"
           },
-          "interval_minutes": {
-            "description": "预热周期（分钟，0 = 仅启动时与手动触发）",
-            "type": "integer"
+          "in_window": {
+            "description": "当前是否处于预热时段",
+            "type": "boolean"
           },
           "last_error": {
             "description": "上轮错误",
@@ -304,6 +304,10 @@
           "max_file_mb": {
             "description": "跳过超过该大小的视频（0 = 不限）",
             "type": "integer"
+          },
+          "next_start": {
+            "description": "下一次定时预热的开始时间",
+            "type": "string"
           },
           "nodes": {
             "description": "DoH 解析到的边缘节点",
@@ -332,6 +336,10 @@
           "running": {
             "description": "是否正在预热",
             "type": "boolean"
+          },
+          "schedule": {
+            "description": "定时预热时段（服务器本地时间，例如 01:00-06:00）",
+            "type": "string"
           },
           "started_at": {
             "description": "本轮开始时间",

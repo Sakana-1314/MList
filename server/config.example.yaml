@@ -102,9 +102,10 @@ cdn:
   # 跳过超过该大小的视频（MB）。Cloudflare 单个对象上限约 512 MB，更大的
   # 文件无法被缓存；0 表示不限制。可被 MLIST_CDN_MAX_FILE_MB 覆盖。
   max_file_mb: 512
-  # 完整预热一遍的间隔（分钟，0 表示只在启动与手动触发时执行）。
-  # 可被 MLIST_CDN_INTERVAL_MINUTES 覆盖。
-  interval_minutes: 360
+  # 定时预热时段（服务器本地时间，跨午夜也支持，如 22:00-06:00）。
+  # 时段外不产生流量；一轮预热到时段结束会被暂停，下一时段继续。
+  # 可被 MLIST_CDN_SCHEDULE 覆盖。
+  schedule: "01:00-06:00"
   # 同时预热的文件数。可被 MLIST_CDN_CONCURRENCY 覆盖。
   concurrency: 2
   # DoH JSON 接口，用于解析 CDN 域名的全部 A/AAAA 记录，逐个边缘节点预热。
