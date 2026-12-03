@@ -54,7 +54,7 @@
 | `MLIST_CDN_DOMAIN` | CDN 域名（如 `https://files.example.com`），留空关闭 |
 | `MLIST_CDN_PATHS` | 要扫描的虚拟路径，逗号分隔，默认全部桶 |
 | `MLIST_CDN_MAX_FILE_MB` | 跳过的单文件大小上限（MB），默认 512 |
-| `MLIST_CDN_INTERVAL_MINUTES` | 完整预热一遍的间隔，默认 360 |
+| `MLIST_CDN_SCHEDULE` | 定时预热时段，默认 `01:00-06:00` |
 | `MLIST_CDN_CONCURRENCY` | 同时预热的文件数，默认 2 |
 
 要点：
@@ -67,6 +67,9 @@
 - 预热通过腾讯 DoH JSON 接口（`https://doh.pub/dns-query`）解析域名，
   对每个 A/AAAA 地址各请求一次，并读取 `cf-cache-status` 确认 `HIT`；
   `DYNAMIC` / `BYPASS` 会记录为「不可缓存」。
+- 预热默认只在**每天 01:00–06:00**（服务器本地时间）进行，可用
+  `cdn.schedule` / `MLIST_CDN_SCHEDULE` 修改（支持 `22:00-06:00` 这类跨午夜时段）；
+  时段结束时正在进行的预热会暂停，下一时段自动继续。
 - 预热结果保存在 `data/cdn-warm.json`，重启后只补查未命中与新增文件。
 - 管理员可在 `GET /api/v1/admin/cdn` 查看进度，`POST /api/v1/admin/cdn/warm`
   立即触发一轮。

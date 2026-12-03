@@ -1,6 +1,8 @@
 package config
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/Sakana-1314/MList/server/internal/vfs"
@@ -57,9 +59,10 @@ type CDNSettings struct {
 	// MaxFileMB skips videos larger than this. Cloudflare does not cache a
 	// single object above 512 MB, so warming such files is pointless.
 	MaxFileMB int `yaml:"max_file_mb"`
-	// IntervalMinutes is how often a full pass repeats. 0 runs only at startup
-	// and when an administrator triggers it.
-	IntervalMinutes int `yaml:"interval_minutes"`
+	// Schedule is the daily time window (server local time) during which the
+	// warmer may run, e.g. "01:00-06:00". Outside it nothing is fetched, so a
+	// long pass is paused at the window end and resumes the next night.
+	Schedule string `yaml:"schedule"`
 	// Concurrency is the number of files warmed in parallel.
 	Concurrency int `yaml:"concurrency"`
 	// DoH is the DNS-over-HTTPS JSON endpoint used to enumerate the CDN edge
@@ -76,7 +79,7 @@ type CDNSettings struct {
 
 func defaultCDNSettings() CDNSettings {
 	return CDNSettings{
-		Paths: []string{"/"}, MaxFileMB: 512, IntervalMinutes: 360, Concurrency: 2,
+		Paths: []string{"/"}, MaxFileMB: 512, Schedule: "01:00-06:00", Concurrency: 2,
 		DoH: "https://doh.pub/dns-query", TimeoutMinutes: 30, StartDelaySeconds: 30,
 	}
 }
@@ -146,8 +149,55 @@ func (s *SearchSettings) Normalize() {
 	clamp(&s.ReindexIntervalMinutes, 0, 7*24*60, defaultSearchSettings().ReindexIntervalMinutes)
 }
 
+// ScheduleWindow returns the warming window as minutes after midnight (start
+// and end differ; an overnight window has start > end).
+func (c *CDNSettings) ScheduleWindow() (int, int) {
+	if start, end, ok := parseSchedule(c.Schedule); ok {
+		return start, end
+	}
+	start, end, _ := parseSchedule(defaultCDNSettings().Schedule)
+	return start, end
+}
+
+// parseClock parses "HH:MM" (or "H") into minutes after midnight.
+func parseClock(s string) (int, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	hh, mm := s, "0"
+	if i := strings.IndexByte(s, ':'); i >= 0 {
+		hh, mm = s[:i], s[i+1:]
+	}
+	h, err1 := strconv.Atoi(strings.TrimSpace(hh))
+	m, err2 := strconv.Atoi(strings.TrimSpace(mm))
+	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return 0, false
+	}
+	return h*60 + m, true
+}
+
+// parseSchedule parses "01:00-06:00". A zero-length window is rejected.
+func parseSchedule(s string) (int, int, bool) {
+	a, b, ok := strings.Cut(s, "-")
+	if !ok {
+		return 0, 0, false
+	}
+	start, ok1 := parseClock(a)
+	end, ok2 := parseClock(b)
+	if !ok1 || !ok2 || start == end {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+func formatClock(minutes int) string {
+	return fmt.Sprintf("%02d:%02d", minutes/60, minutes%60)
+}
+
 // Normalize cleans the CDN settings: a missing scheme defaults to https, a
-// trailing slash is dropped and the scan paths are canonicalised.
+// trailing slash is dropped, the scan paths are canonicalised and the
+// schedule is validated.
 func (c *CDNSettings) Normalize() {
 	d := defaultCDNSettings()
 	domain := strings.TrimSpace(c.Domain)
@@ -172,8 +222,12 @@ func (c *CDNSettings) Normalize() {
 	}
 	c.Paths = paths
 	clamp(&c.MaxFileMB, 0, 1<<20, d.MaxFileMB)
-	clamp(&c.IntervalMinutes, 0, 7*24*60, d.IntervalMinutes)
 	clamp(&c.Concurrency, 1, 16, d.Concurrency)
+	if start, end, ok := parseSchedule(c.Schedule); ok {
+		c.Schedule = formatClock(start) + "-" + formatClock(end)
+	} else {
+		c.Schedule = d.Schedule
+	}
 	if strings.TrimSpace(c.DoH) == "" {
 		c.DoH = d.DoH
 	}

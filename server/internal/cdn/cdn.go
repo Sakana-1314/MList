@@ -124,21 +124,23 @@ type Totals struct {
 //
 // @Description CDN 缓存预热状态
 type Status struct {
-	Enabled         bool         `json:"enabled"`               // 是否配置了 CDN 域名
-	Domain          string       `json:"domain"`                // CDN 域名
-	Paths           []string     `json:"paths"`                 // 预热的虚拟路径
-	MaxFileMB       int          `json:"max_file_mb"`           // 跳过超过该大小的视频（0 = 不限）
-	IntervalMinutes int          `json:"interval_minutes"`      // 预热周期（分钟，0 = 仅启动时与手动触发）
-	Concurrency     int          `json:"concurrency"`           // 并发下载数
-	DoH             string       `json:"doh"`                   // DoH JSON 接口
-	Running         bool         `json:"running"`               // 是否正在预热
-	Current         string       `json:"current,omitempty"`     // 当前正在处理的文件
-	StartedAt       *time.Time   `json:"started_at,omitempty"`  // 本轮开始时间
-	FinishedAt      *time.Time   `json:"finished_at,omitempty"` // 上轮结束时间
-	LastError       string       `json:"last_error,omitempty"`  // 上轮错误
-	Nodes           []NodeStatus `json:"nodes"`                 // DoH 解析到的边缘节点
-	Totals          Totals       `json:"totals"`                // 汇总统计
-	Recent          []FileStatus `json:"recent"`                // 最近处理的文件
+	Enabled     bool         `json:"enabled"`               // 是否配置了 CDN 域名
+	Domain      string       `json:"domain"`                // CDN 域名
+	Paths       []string     `json:"paths"`                 // 预热的虚拟路径
+	MaxFileMB   int          `json:"max_file_mb"`           // 跳过超过该大小的视频（0 = 不限）
+	Schedule    string       `json:"schedule"`              // 定时预热时段（服务器本地时间，例如 01:00-06:00）
+	InWindow    bool         `json:"in_window"`             // 当前是否处于预热时段
+	NextStart   *time.Time   `json:"next_start,omitempty"`  // 下一次定时预热的开始时间
+	Concurrency int          `json:"concurrency"`           // 并发下载数
+	DoH         string       `json:"doh"`                   // DoH JSON 接口
+	Running     bool         `json:"running"`               // 是否正在预热
+	Current     string       `json:"current,omitempty"`     // 当前正在处理的文件
+	StartedAt   *time.Time   `json:"started_at,omitempty"`  // 本轮开始时间
+	FinishedAt  *time.Time   `json:"finished_at,omitempty"` // 上轮结束时间
+	LastError   string       `json:"last_error,omitempty"`  // 上轮错误
+	Nodes       []NodeStatus `json:"nodes"`                 // DoH 解析到的边缘节点
+	Totals      Totals       `json:"totals"`                // 汇总统计
+	Recent      []FileStatus `json:"recent"`                // 最近处理的文件
 }
 
 // Service owns the warm-up loop and the persisted per-file state.
@@ -149,6 +151,8 @@ type Service struct {
 	st   *store.Store
 	doh  *Resolver
 	stt  *state
+	// sched is the daily window during which automatic passes run.
+	sched schedule
 
 	mu         sync.Mutex
 	running    bool
@@ -203,6 +207,8 @@ func New(cfg config.CDNSettings, st *store.Store, sign Signer, dataDir string) (
 		return nil, fmt.Errorf("cdn: 无效的域名 %q", cfg.Domain)
 	}
 	s.base = u
+	start, end := cfg.ScheduleWindow()
+	s.sched = newSchedule(start, end)
 	s.doh = NewResolver(cfg.DoH, cfg.IncludeIPv6)
 	s.stt = loadState(filepath.Join(dataDir, "cdn-warm.json"))
 	return s, nil
@@ -251,8 +257,9 @@ func (s *Service) urlFor(vpath, name, version, sig string) string {
 	return u.String()
 }
 
-// Start launches the periodic warmer: one pass after StartDelaySeconds, then
-// one per IntervalMinutes (0 stops after the first).
+// Start launches the scheduled warmer: passes only run inside the configured
+// daily window (default 01:00-06:00). A pass is cut at the window end and
+// resumes in the next one.
 func (s *Service) Start() {
 	if !s.cfg.Enabled() {
 		return
@@ -266,23 +273,32 @@ func (s *Service) Start() {
 }
 
 func (s *Service) loop() {
-	select {
-	case <-time.After(time.Duration(s.cfg.StartDelaySeconds) * time.Second):
-	case <-s.stop:
-		return
-	}
-	s.run()
-	if s.cfg.IntervalMinutes <= 0 {
-		return
-	}
-	t := time.NewTicker(time.Duration(s.cfg.IntervalMinutes) * time.Minute)
-	defer t.Stop()
-	for {
-		select {
-		case <-s.stop:
+	// Give the HTTP server and its reverse proxy a moment to come up before
+	// the CDN tries to reach them.
+	if d := time.Duration(s.cfg.StartDelaySeconds) * time.Second; d > 0 {
+		if !sleepUntil(time.Now().Add(d), s.stop) {
 			return
-		case <-t.C:
-			s.run()
+		}
+	}
+	for {
+		now := time.Now()
+		if !s.sched.contains(now) {
+			next := s.sched.nextStart(now)
+			slog.Info("cdn: 等待预热时段", "schedule", s.cfg.Schedule, "next", next.Format("2006-01-02 15:04"))
+			if !sleepUntil(next, s.stop) {
+				return
+			}
+			continue
+		}
+		// A pass never runs past the end of the window: the deadline cancels
+		// the downloads, the state is saved, and the next window resumes.
+		ctx, cancel := context.WithDeadline(context.Background(), s.sched.endAt(now))
+		s.run(ctx)
+		cancel()
+		next := s.sched.nextStart(time.Now())
+		slog.Info("cdn: 本轮预热结束，等待下一个时段", "schedule", s.cfg.Schedule, "next", next.Format("2006-01-02 15:04"))
+		if !sleepUntil(next, s.stop) {
+			return
 		}
 	}
 }
@@ -299,8 +315,9 @@ func (s *Service) Trigger() bool {
 		return false
 	}
 	// Register with the WaitGroup while holding the lock so Stop cannot start
-	// waiting before this goroutine is counted.
-	s.wg.Go(s.run)
+	// waiting before this goroutine is counted. A manual trigger is an explicit
+	// action, so it runs immediately even outside the scheduled window.
+	s.wg.Go(func() { s.run(context.Background()) })
 	return true
 }
 
@@ -328,8 +345,9 @@ type target struct {
 	ModTime time.Time
 }
 
-// run performs one warming pass.
-func (s *Service) run() {
+// run performs one warming pass. A cancelled parent context (the end of the
+// scheduled window) stops scheduling new files and cancels the active ones.
+func (s *Service) run(parent context.Context) {
 	s.mu.Lock()
 	if s.running || s.closed {
 		s.mu.Unlock()
@@ -358,7 +376,7 @@ func (s *Service) run() {
 		s.saveState()
 	}()
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	go func() {
 		select {
@@ -413,7 +431,7 @@ func (s *Service) run() {
 	s.mu.Lock()
 	done, bytes := s.done, s.bytes
 	s.mu.Unlock()
-	slog.Info("cdn: 预热完成", "files", done, "of", len(targets), "bytes", bytes, "cancelled", ctx.Err() != nil)
+	slog.Info("cdn: 预热完成", "files", done, "of", len(targets), "bytes", bytes, "reason", ctx.Err())
 }
 
 // collect walks the configured paths and returns the warmable videos, smallest
@@ -806,10 +824,14 @@ func (s *Service) clientFor(ip string) *http.Client {
 func (s *Service) Status() Status {
 	st := Status{
 		Enabled: s.cfg.Enabled(), Domain: s.cfg.Domain, Paths: s.cfg.Paths,
-		MaxFileMB: s.cfg.MaxFileMB, IntervalMinutes: s.cfg.IntervalMinutes,
+		MaxFileMB: s.cfg.MaxFileMB, Schedule: s.cfg.Schedule,
 		Concurrency: s.cfg.Concurrency, DoH: s.cfg.DoH,
 		Recent: []FileStatus{}, Nodes: []NodeStatus{},
 	}
+	now := time.Now()
+	st.InWindow = s.sched.contains(now)
+	next := s.sched.nextStart(now)
+	st.NextStart = &next
 	s.mu.Lock()
 	st.Running = s.running
 	st.Current = s.current

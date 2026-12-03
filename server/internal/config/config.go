@@ -126,10 +126,8 @@ func Load(path string) (*Config, error) {
 			c.CDN.MaxFileMB = n
 		}
 	}
-	if v := envString("MLIST_CDN_INTERVAL_MINUTES"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			c.CDN.IntervalMinutes = n
-		}
+	if v := envString("MLIST_CDN_SCHEDULE"); v != "" {
+		c.CDN.Schedule = v
 	}
 	if v := envString("MLIST_CDN_CONCURRENCY"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
