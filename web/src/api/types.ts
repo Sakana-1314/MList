@@ -256,6 +256,8 @@ export interface TranscodeResponse {
   id: string
   /** 如 /api/v1/media/hls/{id}/index.m3u8 */
   playlist: string
+  /** 配置了 CDN 时的永久签名播放列表地址；分片地址自带签名，可由边缘缓存 */
+  cdn_playlist?: string
   duration: number
 }
 

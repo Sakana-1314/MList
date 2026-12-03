@@ -126,8 +126,10 @@ func TestSignedHLS(t *testing.T) {
 		t.Skip("ffmpeg/ffprobe not installed")
 	}
 	clip := filepath.Join(e.rw, "clip.mp4")
-	if out, err := exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=25",
-		"-f", "lavfi", "-i", "sine=duration=3", "-shortest", "-pix_fmt", "yuv420p", clip).CombinedOutput(); err != nil {
+	// 20 s so the ladder has several segments: segment 0 is produced up front,
+	// a later one is requested through the signature only.
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=20:size=320x240:rate=25",
+		"-f", "lavfi", "-i", "sine=duration=20", "-shortest", "-pix_fmt", "yuv420p", clip).CombinedOutput(); err != nil {
 		t.Skipf("ffmpeg: %v %s", err, out)
 	}
 	rec := e.do("POST", "/api/v1/media/transcode", alice, obj{"path": "/可写/clip.mp4", "quality": "480p", "bitrate": 2000})
@@ -159,7 +161,14 @@ func TestSignedHLS(t *testing.T) {
 	if rec.Header().Get("Content-Type") != "video/mp2t" {
 		t.Fatalf("segment Content-Type = %q", rec.Header().Get("Content-Type"))
 	}
-	// Segments that were never produced are not served through a signature.
+	// A signed request for a segment that was never produced transcodes it on
+	// demand (a CDN viewer is a real viewer).
+	rec = e.do("GET", "/api/v1/media/hls/"+id+"/2.ts?v="+q(version)+"&s="+q(sig), "", nil)
+	expect(t, rec, 200)
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "public") {
+		t.Fatalf("on-demand segment Cache-Control = %q", cc)
+	}
+	// Out-of-range segments and forged signatures still fail.
 	expect(t, e.do("GET", "/api/v1/media/hls/"+id+"/999.ts?v="+q(version)+"&s="+q(sig), "", nil), 404)
 	// A forged signature falls back to credential auth, which fails.
 	expect(t, e.do("GET", "/api/v1/media/hls/"+id+"/index.m3u8?v="+q(version)+"&s=bogus", "", nil), 401)

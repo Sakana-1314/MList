@@ -247,6 +247,20 @@ func (s *Service) FileURL(vpath, name string, size int64, mtime time.Time) (stri
 	return s.urlFor(vpath, name, version, s.sign.CDNSignature(vpath, version)), true
 }
 
+// PlaylistURL builds the permanent signed HLS playlist URL of a session.
+func (s *Service) PlaylistURL(id, version, sig string) string {
+	if !s.cfg.Enabled() {
+		return ""
+	}
+	u := *s.base
+	u.Path = path.Join(strings.TrimRight(s.base.Path, "/"), "api/v1/media/hls", id, "index.m3u8")
+	q := url.Values{}
+	q.Set("v", version)
+	q.Set("s", sig)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 func (s *Service) urlFor(vpath, name, version, sig string) string {
 	u := *s.base
 	u.Path = path.Join(strings.TrimRight(s.base.Path, "/"), "api/v1/fs/raw")
@@ -566,13 +580,12 @@ func (s *Service) collectHLS(ctx context.Context) []target {
 			continue
 		}
 		// The playlist is small but caches the whole ladder's entry point.
-		u := *s.base
-		u.Path = path.Join(strings.TrimRight(s.base.Path, "/"), "api/v1/media/hls", tw.ID, "index.m3u8")
-		q := url.Values{}
-		q.Set("v", version)
-		q.Set("s", s.sign.CDNSignature(media.HLSPlaylistPath(tw.ID), version))
-		u.RawQuery = q.Encode()
-		out = append(out, target{Key: "hls:" + tw.ID + "/index.m3u8", URL: u.String()})
+		plURL := s.PlaylistURL(tw.ID, version, s.sign.CDNSignature(media.HLSPlaylistPath(tw.ID), version))
+		u, err := url.Parse(plURL)
+		if err != nil {
+			continue
+		}
+		out = append(out, target{Key: "hls:" + tw.ID + "/index.m3u8", URL: plURL})
 		for _, seg := range tw.Segments {
 			su := *s.base
 			su.Path = path.Join(strings.TrimRight(s.base.Path, "/"), "api/v1/media/hls", tw.ID, strconv.Itoa(seg.Index)+".ts")

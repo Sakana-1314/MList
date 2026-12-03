@@ -148,12 +148,13 @@ type TranscodeRequest struct {
 //
 // @Description 转码会话信息
 type TranscodeResponse struct {
-	ID       string  `json:"id"`       // 转码会话 ID，用于请求播放列表与分片
-	Playlist string  `json:"playlist"` // 播放列表路径，如 /api/v1/media/hls/{id}/index.m3u8
-	Duration float64 `json:"duration"` // 视频总时长（秒）
-	Quality  string  `json:"quality"`  // 实际生效的画质
-	Bitrate  int     `json:"bitrate"`  // 请求的视频码率（kbps），0 表示按画质自动选择
-	Codec    string  `json:"codec"`    // 输出视频编码
+	ID          string  `json:"id"`                     // 转码会话 ID，用于请求播放列表与分片
+	Playlist    string  `json:"playlist"`               // 播放列表路径，如 /api/v1/media/hls/{id}/index.m3u8
+	CDNPlaylist string  `json:"cdn_playlist,omitempty"` // 配置了 CDN 时的永久签名播放列表地址；分片地址自带签名，可被边缘缓存
+	Duration    float64 `json:"duration"`               // 视频总时长（秒）
+	Quality     string  `json:"quality"`                // 实际生效的画质
+	Bitrate     int     `json:"bitrate"`                // 请求的视频码率（kbps），0 表示按画质自动选择
+	Codec       string  `json:"codec"`                  // 输出视频编码
 }
 
 // MediaInfoResponse 媒体信息及服务器可用的转码编码。
