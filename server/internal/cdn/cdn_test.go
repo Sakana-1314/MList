@@ -51,6 +51,7 @@ type fakeEdge struct {
 	cached    map[string]bool
 	getCalls  int32
 	dynamic   bool
+	lastPath  string
 	lastQuery string
 	colo      string
 }
@@ -61,6 +62,7 @@ func (f *fakeEdge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	key := r.URL.Path + "?" + r.URL.RawQuery
 	if r.Method == http.MethodGet {
 		atomic.AddInt32(&f.getCalls, 1)
+		f.lastPath = r.URL.Path
 		f.lastQuery = r.URL.RawQuery
 	}
 	switch {
@@ -117,6 +119,9 @@ func TestWarmFileStoresAndVerifies(t *testing.T) {
 	}
 	if got := rec.Nodes["direct"]; got != "HIT" {
 		t.Fatalf("node status = %q", got)
+	}
+	if edge.lastPath != "/api/v1/fs/raw/movie.mp4" {
+		t.Fatalf("warmed path = %q", edge.lastPath)
 	}
 	if !strings.Contains(edge.lastQuery, "path=%2Fbucket%2Fmovie.mkv") {
 		t.Fatalf("warmed URL lacks the virtual path: %q", edge.lastQuery)

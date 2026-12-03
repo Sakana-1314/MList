@@ -2726,95 +2726,6 @@
         ]
       }
     },
-    "/cdn/raw/{name}": {
-      "get": {
-        "description": "公开接口，无需登录。凭服务端签发的固定签名读取视频文件，供 CDN 回源与缓存；\n签名不包含时间戳、永久有效，但绑定文件内容版本（大小与修改时间），文件变化后 URL 随之改变。\n响应带 Cache-Control: public 与长 max-age，Cloudflare 会按 URL 末段的扩展名缓存整个对象；\n支持 Range 请求，播放器拖动进度时由边缘节点直接返回部分内容。",
-        "parameters": [
-          {
-            "description": "文件名，仅用于让 CDN 按扩展名缓存，服务端只使用 path 参数",
-            "in": "path",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "description": "视频文件的虚拟路径（桶名/相对路径）",
-            "in": "query",
-            "name": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "description": "内容版本，由文件大小与修改时间生成",
-            "in": "query",
-            "name": "v",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "description": "服务端对路径与版本的签名",
-            "in": "query",
-            "name": "s",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "完整的视频文件内容"
-          },
-          "206": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "Range 请求命中的部分内容"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "签名无效，或文件已变化（版本不匹配）"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "CDN 未配置，或文件不存在"
-          }
-        },
-        "summary": "读取 CDN 视频直链",
-        "tags": [
-          "媒体"
-        ]
-      }
-    },
     "/fs/copy": {
       "post": {
         "description": "把多个条目复制到目标目录。\noverwrite 为 true 时覆盖同名目标；逐个条目返回成功与失败。",
@@ -3198,7 +3109,7 @@
     },
     "/fs/raw": {
       "get": {
-        "description": "以流的形式返回文件内容，支持 Range 请求，可用于断点续传与拖动进度。\n响应头带 Content-Type 与 Accept-Ranges；download 为 true 时以附件形式下载（Content-Disposition: attachment）。\n对可能被浏览器执行脚本的类型会附加 CSP sandbox。",
+        "description": "以流的形式返回文件内容，支持 Range 请求，可用于断点续传与拖动进度。\n响应头带 Content-Type 与 Accept-Ranges；download 为 true 时以附件形式下载（Content-Disposition: attachment）。\n对可能被浏览器执行脚本的类型会附加 CSP sandbox。\n除登录凭据外，还可以携带服务端签发的永久签名（v 与 s）：签名不包含时间戳，仅供 CDN 回源使用，\n响应会带 Cache-Control: public 与长 max-age，URL 末段统一为 .mp4 以便 CDN 按扩展名缓存。",
         "parameters": [
           {
             "description": "文件的虚拟路径",
@@ -3215,6 +3126,22 @@
             "name": "download",
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "description": "内容版本（CDN 直链使用，由文件大小与修改时间生成）",
+            "in": "query",
+            "name": "v",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "服务端签发的永久签名（CDN 直链使用，与 v 配对）",
+            "in": "query",
+            "name": "s",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -3247,7 +3174,7 @@
                 }
               }
             },
-            "description": "未登录或会话已失效"
+            "description": "未登录或会话已失效，且未提供有效签名"
           },
           "404": {
             "content": {
@@ -3273,7 +3200,7 @@
     },
     "/fs/raw/{name}": {
       "get": {
-        "description": "与读取原始文件接口行为完全相同，只是 URL 末尾带上文件名，便于浏览器保存或下载时显示真实文件名。\n末尾的名称由服务端忽略，实际读取的路径仍取自 path 参数。",
+        "description": "与读取原始文件接口行为完全相同，只是 URL 末尾带上文件名，便于浏览器保存或下载时显示真实文件名。\n末尾的名称由服务端忽略，实际读取的路径仍取自 path 参数。\nCDN 直链使用该形式并让末段以 .mp4 结尾，以便按扩展名命中缓存。",
         "parameters": [
           {
             "description": "文件名，仅用于让浏览器显示真实文件名，服务端忽略",
@@ -3299,6 +3226,22 @@
             "name": "download",
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "description": "内容版本（CDN 直链使用，由文件大小与修改时间生成）",
+            "in": "query",
+            "name": "v",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "服务端签发的永久签名（CDN 直链使用，与 v 配对）",
+            "in": "query",
+            "name": "s",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -3331,7 +3274,7 @@
                 }
               }
             },
-            "description": "未登录或会话已失效"
+            "description": "未登录或会话已失效，且未提供有效签名"
           },
           "404": {
             "content": {

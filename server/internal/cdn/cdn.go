@@ -247,7 +247,7 @@ func (s *Service) FileURL(vpath, name string, size int64, mtime time.Time) (stri
 
 func (s *Service) urlFor(vpath, name, version, sig string) string {
 	u := *s.base
-	u.Path = path.Join(strings.TrimRight(s.base.Path, "/"), "api/v1/cdn/raw", CacheName(name))
+	u.Path = path.Join(strings.TrimRight(s.base.Path, "/"), "api/v1/fs/raw", CacheName(name))
 	u.RawPath = ""
 	q := url.Values{}
 	q.Set("path", vpath)
