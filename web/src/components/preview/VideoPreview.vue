@@ -186,7 +186,9 @@ async function apply(startAt = 0, recreating = false): Promise<void> {
       return
     }
     session.value = r.id
-    const playlist = buildUrl(r.playlist)
+    // 有 CDN 时走永久签名的播放列表：分片地址自带签名并允许公开缓存，
+    // 播放器命中的是边缘节点上的转码产物（未生成的由源站按需补齐）。
+    const playlist = r.cdn_playlist || buildUrl(r.playlist)
     const { default: Hls } = await import('hls.js')
     if (seq !== applySeq || disposed) return
     if (Hls.isSupported()) {

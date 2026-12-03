@@ -140,8 +140,23 @@ func (a *API) mediaTranscode(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, TranscodeResponse{
 		ID: se.ID, Playlist: "/api/v1/media/hls/" + se.ID + "/index.m3u8",
-		Duration: se.Duration, Quality: se.Quality, Bitrate: se.Bitrate, Codec: se.Codec,
+		CDNPlaylist: a.cdnPlaylistURL(se.ID),
+		Duration:    se.Duration, Quality: se.Quality, Bitrate: se.Bitrate, Codec: se.Codec,
 	})
+}
+
+// cdnPlaylistURL returns the permanent signed playlist URL of a session, so the
+// player can load the ladder through the CDN instead of the origin. It is empty
+// when no CDN domain is configured.
+func (a *API) cdnPlaylistURL(id string) string {
+	if a.CDN == nil || !a.CDN.Enabled() {
+		return ""
+	}
+	version, ok := a.Media.HLSVersion(id)
+	if !ok {
+		return ""
+	}
+	return a.CDN.PlaylistURL(id, version, a.Auth.CDNSignature(media.HLSPlaylistPath(id), version))
 }
 
 // @Summary     获取转码播放列表
@@ -208,9 +223,12 @@ func (a *API) mediaHLSSegment(c *gin.Context) {
 		return
 	}
 	if _, signed := c.Get(ctxSignedVersion); signed {
-		p, ok := a.Media.SegmentFile(id, n)
-		if !ok {
-			fail(c, media.ErrSessionNotFound)
+		p, err := a.signedSegment(c, id, n)
+		if err != nil {
+			if c.Request.Context().Err() != nil {
+				return
+			}
+			fail(c, err)
 			return
 		}
 		c.Header("Content-Type", "video/mp2t")
@@ -229,6 +247,29 @@ func (a *API) mediaHLSSegment(c *gin.Context) {
 	c.Header("Content-Type", "video/mp2t")
 	c.Header("Cache-Control", "private, max-age=3600")
 	http.ServeFile(c.Writer, c.Request, p)
+}
+
+// signedSegment serves segment n of a signed (CDN) request. It first tries the
+// cached output, then rebuilds the session from its persisted metadata and
+// transcodes on demand: a player that reaches the edge is a real viewer, so
+// waiting for the nightly warm pass is not acceptable.
+func (a *API) signedSegment(c *gin.Context, id string, n int) (string, error) {
+	if p, ok := a.Media.SegmentFile(id, n); ok {
+		return p, nil
+	}
+	vp, _, _, _, _, ok := a.Media.SignedSession(id)
+	if !ok {
+		return "", media.ErrSessionNotFound
+	}
+	fsys, err := a.cdnFS()
+	if err != nil {
+		return "", err
+	}
+	loc, fi, err := fsys.LocalFile(vp)
+	if err != nil {
+		return "", err
+	}
+	return a.Media.EnsureSegment(c.Request.Context(), id, loc.Real, vp, fi.Size(), fi.ModTime(), n)
 }
 
 // @Summary     停止转码会话

@@ -1484,6 +1484,10 @@
             "description": "请求的视频码率（kbps），0 表示按画质自动选择",
             "type": "integer"
           },
+          "cdn_playlist": {
+            "description": "配置了 CDN 时的永久签名播放列表地址；分片地址自带签名，可被边缘缓存",
+            "type": "string"
+          },
           "codec": {
             "description": "输出视频编码",
             "type": "string"

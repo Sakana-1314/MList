@@ -1,6 +1,7 @@
 package media
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,30 @@ import (
 
 // TestHLSWarmTargetsPersistOutput covers the index that keeps transcoded output
 // warmable after a restart: HLSWarmTargets lists the segments already on disk.
+func TestHLSSignedSessionRebuild(t *testing.T) {
+	if testing.Short() {
+		t.Skip("long")
+	}
+	env := hlsEnv(t, hlsSettings{})
+	src := movieMKV(t)
+	se := createSession(t, env, 1, src, "480p", 0)
+	// A fresh service has no in-memory session: the signed path rebuilds it.
+	reopened := New(env.svc.ffmpeg, env.svc.ffprobe, env.svc.cache, env.svc.transcode)
+	t.Cleanup(reopened.Close)
+	vp, quality, codec, bitrate, audio, ok := reopened.SignedSession(se.ID)
+	if !ok || vp != se.VPath || quality != se.Quality || codec != se.Codec || bitrate != se.Bitrate || audio != se.Audio {
+		t.Fatalf("signed session = %q %q %q %d %d %v", vp, quality, codec, bitrate, audio, ok)
+	}
+	fi := stat(t, src)
+	p, err := reopened.EnsureSegment(context.Background(), se.ID, src, se.VPath, fi.Size(), fi.ModTime(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if si := inspectSegment(t, p); !si.firstKey || si.vcodec != "hevc" {
+		t.Fatalf("rebuilt segment = %+v", si)
+	}
+}
+
 func TestHLSWarmTargetsPersistOutput(t *testing.T) {
 	if testing.Short() {
 		t.Skip("long")

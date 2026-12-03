@@ -1,6 +1,7 @@
 package media
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -275,6 +276,48 @@ func (s *Service) SessionExists(id string) bool {
 	_, ok := s.hlsIdx.get(id)
 	return ok
 }
+
+// SignedSession returns the persisted shape of a session, so the API layer can
+// rebuild a live session from a VPath when a signed (CDN) request needs a
+// segment that has not been produced yet.
+func (s *Service) SignedSession(id string) (vpath, quality, codec string, bitrate, audio int, ok bool) {
+	if s.hlsIdx == nil {
+		return "", "", "", 0, 0, false
+	}
+	rec, found := s.hlsIdx.get(id)
+	if !found {
+		return "", "", "", 0, 0, false
+	}
+	return rec.VPath, rec.Quality, rec.Codec, rec.Bitrate, rec.Audio, true
+}
+
+// EnsureSegment produces segment n on behalf of an anonymous CDN viewer. The
+// session is rebuilt from the persisted record (the id is derived from the
+// source fingerprint and the record's options, so it matches), which is what
+// lets a signed URL transcode on demand instead of only serving warm output.
+func (s *Service) EnsureSegment(ctx context.Context, id, real, vpath string, size int64, modTime time.Time, n int) (string, error) {
+	if p, ok := s.SegmentFile(id, n); ok {
+		return p, nil
+	}
+	_, quality, codec, bitrate, audio, ok := s.SignedSession(id)
+	if !ok {
+		return "", ErrSessionNotFound
+	}
+	fi := &staticFileInfo{name: filepath.Base(vpath), size: size, modTime: modTime}
+	se, err := s.CreateSession(ctx, cdnUserID, "cdn", real, vpath, fi, TranscodeOptions{
+		Quality: quality, Bitrate: bitrate, Codec: codec, Audio: audio,
+	})
+	if err != nil {
+		return "", err
+	}
+	if se.ID != id {
+		return "", ErrSessionNotFound
+	}
+	return s.Segment(ctx, id, cdnUserID, n)
+}
+
+// cdnUserID owns sessions started by signed (CDN) requests.
+const cdnUserID uint = 0
 
 // SegmentFile returns the cached segment file of id without any user binding,
 // which is what a signed (CDN) segment request serves. ok is false when the
