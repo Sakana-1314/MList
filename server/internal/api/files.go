@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -13,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"golang.org/x/text/encoding/simplifiedchinese"
 
+	"github.com/Sakana-1314/MList/server/internal/cdn"
 	"github.com/Sakana-1314/MList/server/internal/vfs"
 )
 
@@ -67,16 +69,68 @@ var activeTypes = map[string]bool{
 // @Description 以流的形式返回文件内容，支持 Range 请求，可用于断点续传与拖动进度。
 // @Description 响应头带 Content-Type 与 Accept-Ranges；download 为 true 时以附件形式下载（Content-Disposition: attachment）。
 // @Description 对可能被浏览器执行脚本的类型会附加 CSP sandbox。
+// @Description 除登录凭据外，还可以携带服务端签发的永久签名（v 与 s）：签名不包含时间戳，仅供 CDN 回源使用，
+// @Description 响应会带 Cache-Control: public 与长 max-age，URL 末段统一为 .mp4 以便 CDN 按扩展名缓存。
 // @Tags     文件
 // @Param    path query string true "文件的虚拟路径"
 // @Param    download query boolean false "为 true 时以附件形式下载（Content-Disposition: attachment）"
+// @Param    v query string false "内容版本（CDN 直链使用，由文件大小与修改时间生成）"
+// @Param    s query string false "服务端签发的永久签名（CDN 直链使用，与 v 配对）"
 // @Success  200 {string} binary "完整文件内容；响应头带 Content-Type 与 Accept-Ranges"
 // @Success  206 {string} binary "Range 请求命中的部分内容"
-// @Failure  401 {object} ErrorResponse "未登录或会话已失效"
+// @Failure  401 {object} ErrorResponse "未登录或会话已失效，且未提供有效签名"
 // @Failure  404 {object} ErrorResponse "文件不存在"
 // @Security bearerAuth
 // @Router   /fs/raw [get]
-func (a *API) fsRaw(c *gin.Context) { serveRaw(c, a.fs(c), c.Query("path")) }
+func (a *API) fsRaw(c *gin.Context) {
+	if version, ok := c.Get(ctxSignedVersion); ok {
+		a.serveSignedRaw(c, version.(string))
+		return
+	}
+	serveRaw(c, a.fs(c), c.Query("path"))
+}
+
+// serveSignedRaw serves a file authorized by the permanent CDN signature. The
+// path resolves against every bucket: the signature is the capability, so the
+// response must not depend on one user's grants. The Cache-Control header is
+// what makes an edge cache store the object instead of proxying every viewer
+// to this server.
+func (a *API) serveSignedRaw(c *gin.Context, version string) {
+	vp := vfs.CleanPath(c.Query("path"))
+	fsys, err := a.cdnFS()
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	f, fi, err := fsys.Open(vp)
+	if err != nil {
+		fail(c, err)
+		return
+	}
+	defer f.Close()
+	if cdn.Version(fi.Size(), fi.ModTime()) != version {
+		// The file changed after the URL was signed: the old cache entry is
+		// stale, so the URL must stop working instead of serving new bytes
+		// under a URL the CDN was told is immutable.
+		c.AbortWithStatusJSON(http.StatusForbidden, ErrorResponse{Error: "文件已变化，请使用新的链接"})
+		return
+	}
+	h := c.Writer.Header()
+	h.Set("Content-Type", vfs.MimeOf(fi.Name(), false))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "public, max-age=31536000, immutable")
+	disposition := "inline"
+	if d := c.Query("download"); d == "1" || d == "true" {
+		disposition = "attachment"
+	}
+	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": fi.Name()}))
+	h.Set("X-Robots-Tag", "noindex, nofollow")
+	if base, _, _ := strings.Cut(h.Get("Content-Type"), ";"); activeTypes[base] {
+		h.Set("Content-Security-Policy", "sandbox")
+	}
+	h.Set("ETag", fmt.Sprintf("%q", version))
+	http.ServeContent(c.Writer, c.Request, "", fi.ModTime(), f)
+}
 
 // serveRaw streams the file at vpath of fsys (Range, download, sandboxing of
 // active content).
@@ -107,13 +161,16 @@ func serveRaw(c *gin.Context, fsys *vfs.FS, vpath string) {
 // @Summary     读取原始文件并显示文件名
 // @Description 与读取原始文件接口行为完全相同，只是 URL 末尾带上文件名，便于浏览器保存或下载时显示真实文件名。
 // @Description 末尾的名称由服务端忽略，实际读取的路径仍取自 path 参数。
+// @Description CDN 直链使用该形式并让末段以 .mp4 结尾，以便按扩展名命中缓存。
 // @Tags     文件
 // @Param    name path string true "文件名，仅用于让浏览器显示真实文件名，服务端忽略"
 // @Param    path query string true "文件的虚拟路径（实际使用的路径）"
 // @Param    download query boolean false "为 true 时以附件形式下载"
+// @Param    v query string false "内容版本（CDN 直链使用，由文件大小与修改时间生成）"
+// @Param    s query string false "服务端签发的永久签名（CDN 直链使用，与 v 配对）"
 // @Success  200 {string} binary "完整文件内容"
 // @Success  206 {string} binary "Range 请求命中的部分内容"
-// @Failure  401 {object} ErrorResponse "未登录或会话已失效"
+// @Failure  401 {object} ErrorResponse "未登录或会话已失效，且未提供有效签名"
 // @Failure  404 {object} ErrorResponse "文件不存在"
 // @Security bearerAuth
 // @Router   /fs/raw/{name} [get]

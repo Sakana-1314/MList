@@ -115,10 +115,6 @@ func Register(r *gin.Engine, d Deps) {
 	// Previews are identified by content digest plus a non-expiring signature,
 	// so they load in <img> without a session or an access_token in the URL.
 	v1.GET("/media/thumb", a.mediaThumb)
-	// CDN cache warming: a permanent signature plus public cache headers, so
-	// Cloudflare stores the file and viewers hit the edge, not this server.
-	v1.GET("/cdn/raw/:name", a.cdnRaw)
-	v1.HEAD("/cdn/raw/:name", a.cdnRaw)
 	// Public share links: read-only access to a shared folder, no login.
 	v1.GET("/share/:token", a.publicShareInfo)
 	v1.GET("/share/:token/list", a.publicShareList)
@@ -134,11 +130,14 @@ func Register(r *gin.Engine, d Deps) {
 
 	g.GET("/fs/list", a.fsList)
 	g.GET("/fs/stat", a.fsStat)
-	g.GET("/fs/raw", a.fsRaw)
-	g.HEAD("/fs/raw", a.fsRaw)
+	// Raw files also accept the permanent CDN signature, which is what lets an
+	// edge cache fetch them without a session or an access token.
+	raw := v1.Group("", a.authenticateRaw)
+	raw.GET("/fs/raw", a.fsRaw)
+	raw.HEAD("/fs/raw", a.fsRaw)
 	// Same as /fs/raw; the trailing name is ignored and only makes browsers show the real file name.
-	g.GET("/fs/raw/:name", a.fsRawNamed)
-	g.HEAD("/fs/raw/:name", a.fsRawNamed)
+	raw.GET("/fs/raw/:name", a.fsRawNamed)
+	raw.HEAD("/fs/raw/:name", a.fsRawNamed)
 	g.GET("/fs/text", a.fsText)
 	g.PUT("/fs/file", a.fsPut)
 	g.POST("/fs/mkdir", a.fsMkdir)

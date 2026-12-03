@@ -14,10 +14,14 @@ import (
 
 const sessionCookie = "ml_session"
 
-const ctxPrincipal = "principal"
+const (
+	ctxPrincipal     = "principal"
+	ctxSignedVersion = "cdn-signed-version"
+)
 
-// authenticate resolves the bearer token, access_token query parameter or session cookie.
-func (a *API) authenticate(c *gin.Context) {
+// resolveCredential authenticates the bearer token, access_token query
+// parameter or session cookie and stores the principal on the context.
+func (a *API) resolveCredential(c *gin.Context) bool {
 	tok := ""
 	if h := c.GetHeader("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		tok = strings.TrimSpace(h[7:])
@@ -29,10 +33,33 @@ func (a *API) authenticate(c *gin.Context) {
 	p, err := a.Auth.Resolve(tok)
 	if err != nil {
 		fail(c, err)
-		return
+		return false
 	}
 	c.Set(ctxPrincipal, p)
-	c.Next()
+	return true
+}
+
+// authenticate resolves the bearer token, access_token query parameter or session cookie.
+func (a *API) authenticate(c *gin.Context) {
+	if a.resolveCredential(c) {
+		c.Next()
+	}
+}
+
+// authenticateRaw also accepts the permanent CDN signature on the raw file
+// routes, so a CDN can fetch a file without a session or a token. Everything
+// else keeps requiring the normal credentials.
+func (a *API) authenticateRaw(c *gin.Context) {
+	vp := vfs.CleanPath(c.Query("path"))
+	version, sig := c.Query("v"), c.Query("s")
+	if version != "" && sig != "" && a.Auth.VerifyCDNSignature(vp, version, sig) {
+		c.Set(ctxSignedVersion, version)
+		c.Next()
+		return
+	}
+	if a.resolveCredential(c) {
+		c.Next()
+	}
 }
 
 func principal(c *gin.Context) *auth.Principal { return c.MustGet(ctxPrincipal).(*auth.Principal) }

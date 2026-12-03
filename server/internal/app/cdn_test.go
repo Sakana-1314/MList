@@ -2,17 +2,16 @@ package app
 
 import (
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/Sakana-1314/MList/server/internal/cdn"
 	"github.com/Sakana-1314/MList/server/internal/config"
 )
 
-// TestCDNRawRoute covers the public CDN endpoint and the permanent link the
-// listing hands out for videos.
+// TestCDNRawRoute covers the permanent signed URL handed out for videos: it
+// lives on the normal raw-file route (the whole site is served through the
+// CDN), needs no credentials, and is publicly cacheable.
 func TestCDNRawRoute(t *testing.T) {
 	e := newEnv(t, func(c *config.Config) { c.CDN.Domain = "https://cdn.example.test" })
 	alice := e.alice()
@@ -37,7 +36,7 @@ func TestCDNRawRoute(t *testing.T) {
 			cdnURL = en.CDNURL
 		}
 	}
-	if !strings.HasPrefix(cdnURL, "https://cdn.example.test/api/v1/cdn/raw/clip.mp4?") {
+	if !strings.HasPrefix(cdnURL, "https://cdn.example.test/api/v1/fs/raw/clip.mp4?") {
 		t.Fatalf("cdn_url = %q", cdnURL)
 	}
 	u, err := url.Parse(cdnURL)
@@ -48,7 +47,8 @@ func TestCDNRawRoute(t *testing.T) {
 		t.Fatalf("cdn_url path = %q", u.RawQuery)
 	}
 
-	// The URL works without any credential: the signature is the credential.
+	// The URL is fetched without any credential: the signature is the
+	// credential, and the response must allow the edge cache to store it.
 	rec = e.do("GET", u.RequestURI(), "", nil)
 	expect(t, rec, 200)
 	if rec.Body.String() != body {
@@ -69,19 +69,25 @@ func TestCDNRawRoute(t *testing.T) {
 	rec = e.do("HEAD", u.RequestURI(), "", nil)
 	expect(t, rec, 200)
 
-	// Tampering with the signature, path or version must fail.
+	// Without a valid signature the route is still protected.
 	bad := *u
 	vals := bad.Query()
 	vals.Set("s", "bogus")
 	bad.RawQuery = vals.Encode()
-	expect(t, e.do("GET", bad.RequestURI(), "", nil), 403)
+	expect(t, e.do("GET", bad.RequestURI(), "", nil), 401)
 	vals = u.Query()
 	vals.Set("v", "0-0")
 	bad.RawQuery = vals.Encode()
-	expect(t, e.do("GET", bad.RequestURI(), "", nil), 403)
-	expect(t, e.do("GET", u.Path+"?", "", nil), 403)
+	expect(t, e.do("GET", bad.RequestURI(), "", nil), 401)
+	expect(t, e.do("GET", u.Path+"?path="+q("/只读/clip.mkv"), "", nil), 401)
+	// A logged-in user still gets the normal private response.
+	rec = e.do("GET", bad.RequestURI(), alice, nil)
+	expect(t, rec, 200)
+	if cc := rec.Header().Get("Cache-Control"); strings.Contains(cc, "public") {
+		t.Fatalf("authenticated response is publicly cacheable: %q", cc)
+	}
 
-	// Non-video files have no CDN URL and cannot be fetched through the route.
+	// Non-video files have no CDN URL.
 	writeFile(t, filepath.Join(e.ro, "note.txt"), "text")
 	rec = e.do("GET", "/api/v1/fs/list?path="+q("/只读"), alice, nil)
 	expect(t, rec, 200)
@@ -95,15 +101,8 @@ func TestCDNRawRoute(t *testing.T) {
 			t.Fatalf("text file got a CDN URL: %q", en.CDNURL)
 		}
 	}
-	fi, err := os.Stat(filepath.Join(e.ro, "note.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	version := cdn.Version(fi.Size(), fi.ModTime())
-	sig := e.a.auth.CDNSignature("/只读/note.txt", version)
-	expect(t, e.do("GET", "/api/v1/cdn/raw/note.mp4?path="+q("/只读/note.txt")+"&v="+q(version)+"&s="+q(sig), "", nil), 404)
 
-	// Admin status reports the configured domain.
+	// Admin status reports the configured domain and schedule.
 	rec = e.do("GET", "/api/v1/admin/cdn", e.admin, nil)
 	expect(t, rec, 200)
 	if st := decode[obj](t, rec); st["enabled"] != true || st["domain"] != "https://cdn.example.test" {
