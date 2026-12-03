@@ -574,7 +574,7 @@ func (s *Service) warmFile(ctx context.Context, t target, nodes []string) {
 	var bytes int64
 	uncacheable := 0
 	for _, ip := range nodes {
-		r, err := s.warmNode(fctx, s.clientFor(ip), u)
+		r, err := s.warmNode(fctx, s.clientFor(ip), u, t.Size)
 		bytes += r.bytes
 		key := ip
 		if key == "" {
@@ -663,7 +663,7 @@ type nodeResult struct {
 }
 
 // warmNode makes one edge address cache the object and confirms the result.
-func (s *Service) warmNode(ctx context.Context, client *http.Client, u string) (nodeResult, error) {
+func (s *Service) warmNode(ctx context.Context, client *http.Client, u string, size int64) (nodeResult, error) {
 	p, _, err := s.probe(ctx, client, http.MethodHead, u, false)
 	if err == nil {
 		switch cacheState(p.cache) {
@@ -680,6 +680,15 @@ func (s *Service) warmNode(ctx context.Context, client *http.Client, u string) (
 	p, n, err := s.probe(ctx, client, http.MethodGet, u, true)
 	res := nodeResult{status: p.status(), colo: p.colo, bytes: n}
 	if err != nil {
+		// The edge may have stored the complete object even when our copy of
+		// the stream was cut; confirm before reporting a failure.
+		if vp, _, verr := s.probe(ctx, client, http.MethodHead, u, false); verr == nil && s.cached(vp, size) {
+			res.status = vp.status()
+			if vp.colo != "" {
+				res.colo = vp.colo
+			}
+			return res, nil
+		}
 		return res, err
 	}
 	if p.code != http.StatusOK {
@@ -705,16 +714,26 @@ func (s *Service) warmNode(ctx context.Context, client *http.Client, u string) (
 	if vp.colo != "" {
 		res.colo = vp.colo
 	}
-	if cacheState(vp.cache) != cacheHit {
+	if !s.cached(vp, size) {
 		return res, errNotCached
 	}
 	return res, nil
 }
 
+// cached reports whether p is a verified edge-cache hit holding the whole
+// object: the length must match when it is known.
+func (s *Service) cached(p *response, size int64) bool {
+	if cacheState(p.cache) != cacheHit {
+		return false
+	}
+	return size <= 0 || p.length <= 0 || p.length == size
+}
+
 type response struct {
-	code  int
-	cache string
-	colo  string
+	code   int
+	cache  string
+	colo   string
+	length int64
 }
 
 func (p *response) status() string { return strings.ToUpper(p.cache) }
@@ -734,9 +753,10 @@ func (s *Service) probe(ctx context.Context, client *http.Client, method, u stri
 	}
 	defer resp.Body.Close()
 	p := &response{
-		code:  resp.StatusCode,
-		cache: strings.TrimSpace(resp.Header.Get("cf-cache-status")),
-		colo:  coloOf(resp.Header.Get("cf-ray")),
+		code:   resp.StatusCode,
+		cache:  strings.TrimSpace(resp.Header.Get("cf-cache-status")),
+		colo:   coloOf(resp.Header.Get("cf-ray")),
+		length: resp.ContentLength,
 	}
 	if !drain {
 		return p, 0, nil
