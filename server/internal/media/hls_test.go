@@ -46,7 +46,7 @@ type hlsSettings struct {
 
 func hlsEnv(t *testing.T, o hlsSettings) *testEnv {
 	if o.encoder == "" {
-		o.encoder = "libx264"
+		o.encoder = "libx265"
 	}
 	if o.maxSessions == 0 {
 		o.maxSessions = 4
@@ -65,7 +65,7 @@ func hlsEnv(t *testing.T, o hlsSettings) *testEnv {
 
 func createSession(t *testing.T, env *testEnv, user uint, p, quality string, audio int) *hlsSession {
 	t.Helper()
-	se, err := env.svc.CreateSession(context.Background(), user, fmt.Sprint("u", user), p, "/v/"+filepath.Base(p), stat(t, p), TranscodeOptions{Quality: quality, Codec: CodecH264, Audio: audio})
+	se, err := env.svc.CreateSession(context.Background(), user, fmt.Sprint("u", user), p, "/v/"+filepath.Base(p), stat(t, p), TranscodeOptions{Quality: quality, Codec: CodecH265, Audio: audio})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func TestHLSSeekAndAlignment(t *testing.T) {
 	segs := make([]string, 10)
 	var lat time.Duration
 	segs[0], lat = fetch(t, env, se, 1, 0, out)
-	t.Logf("time to first segment (libx264 veryfast 720p): %v", lat)
+	t.Logf("time to first segment (libx265 veryfast 720p): %v", lat)
 	segs[1], _ = fetch(t, env, se, 1, 1, out)
 	segs[2], _ = fetch(t, env, se, 1, 2, out)
 
@@ -324,7 +324,7 @@ func TestHLSSeekAndAlignment(t *testing.T) {
 
 	base := inspectSegment(t, segs[0])
 	t.Logf("segment 0: video starts at %.4f, audio at %.4f", base.videoStart, base.audioStart)
-	if base.vcodec != "h264" || base.profile != "High" || base.pix != "yuv420p" || base.width != 1280 || base.height != 720 ||
+	if base.vcodec != "hevc" || base.profile != "Main" || base.pix != "yuv420p" || base.width != 1280 || base.height != 720 ||
 		base.acodec != "aac" || base.aprofile != "LC" || base.channels != 2 || base.rate != "48000" {
 		t.Fatalf("codec params %+v", base)
 	}
@@ -358,9 +358,9 @@ func TestHLSSequentialPlaybackSpeed(t *testing.T) {
 	if testing.Short() {
 		t.Skip("long")
 	}
-	for _, enc := range []string{"libx264", "h264_videotoolbox"} {
+	for _, enc := range []string{"libx265", "hevc_videotoolbox"} {
 		t.Run(enc, func(t *testing.T) {
-			if enc == "h264_videotoolbox" && !hasEncoder(t, enc) {
+			if enc == "hevc_videotoolbox" && !hasEncoder(t, enc) {
 				t.Skip("videotoolbox not available")
 			}
 			env := hlsEnv(t, hlsSettings{encoder: enc})
@@ -390,7 +390,7 @@ func TestHLSSequentialPlaybackSpeed(t *testing.T) {
 			t.Logf("%s: first segment %v, all %d segments (%.0fs of video) in %v (%.1fx realtime), encoder=%s",
 				enc, first, se.NSeg, se.Duration, total, se.Duration/total.Seconds(), usedEnc)
 			si := inspectSegment(t, segs[0])
-			if si.vcodec != "h264" || si.profile != "High" || si.pix != "yuv420p" {
+			if si.vcodec != "hevc" || si.profile != "Main" || si.pix != "yuv420p" {
 				t.Fatalf("%+v", si)
 			}
 			for i, s := range segs {
@@ -582,22 +582,22 @@ func TestHLSEncoderFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fallback did not happen: %v", err)
 	}
-	t.Logf("first segment after nvenc failure + libx264 fallback: %v", time.Since(start))
-	if si := inspectSegment(t, p); si.vcodec != "h264" {
+	t.Logf("first segment after nvenc failure + libx265 fallback: %v", time.Since(start))
+	if si := inspectSegment(t, p); si.vcodec != "hevc" {
 		t.Fatal(si)
 	}
 	env.svc.hls.encMu.Lock()
-	_, broken := env.svc.hls.brokenEncDue["h264_nvenc"]
+	_, broken := env.svc.hls.brokenEncDue["hevc_nvenc"]
 	env.svc.hls.encMu.Unlock()
 	if !broken {
 		t.Fatal("nvenc should be remembered as broken")
 	}
-	// A new session uses libx264 right away.
+	// A new session uses libx265 right away.
 	se2 := createSession(t, env, 1, src, "480p", 0)
 	env.svc.Segment(context.Background(), se2.ID, 1, 0)
 	env.svc.hls.jobMu.Lock()
 	for _, j := range se2.jobs {
-		if j.encoder != "libx264" {
+		if j.encoder != "libx265" {
 			t.Errorf("new job uses %s", j.encoder)
 		}
 	}
@@ -652,7 +652,7 @@ func TestHLSEdgeCases(t *testing.T) {
 				}
 			}
 			si := inspectSegment(t, segs[0])
-			if si.width != c.w || si.height != c.h || si.pix != "yuv420p" || si.profile != "High" {
+			if si.width != c.w || si.height != c.h || si.pix != "yuv420p" || si.profile != "Main" {
 				t.Fatalf("%+v", si)
 			}
 			if (si.acodec != "") != c.hasAudio {
@@ -708,7 +708,7 @@ func TestHLSPlayableOverHTTP(t *testing.T) {
 
 	r := ffprobeJSON(t, u)
 	v, a := r.stream("video"), r.stream("audio")
-	if r.Format.FormatName != "hls" || v == nil || a == nil || v.CodecName != "h264" || v.Profile != "High" ||
+	if r.Format.FormatName != "hls" || v == nil || a == nil || v.CodecName != "hevc" || v.Profile != "Main" ||
 		a.CodecName != "aac" || a.Profile != "LC" || a.Channels != 2 || math.Abs(f64(r.Format.Duration)-se.Duration) > 0.5 {
 		t.Fatalf("ffprobe over HTTP: %+v %+v %+v", r.Format, v, a)
 	}
@@ -811,17 +811,20 @@ func TestHLSCodecAndBitrate(t *testing.T) {
 	if _, err := open(TranscodeOptions{Quality: "480p", Codec: "vp9"}); !errors.Is(err, ErrUnsupportedCodec) {
 		t.Fatalf("unknown codec: %v", err)
 	}
-	for _, br := range []int{-1, MinBitrate - 1, MaxBitrate + 1} {
+	for _, br := range []int{-1, 300, 2500, 20000} {
 		if _, err := open(TranscodeOptions{Quality: "480p", Bitrate: br}); !errors.Is(err, ErrInvalidBitrate) {
 			t.Fatalf("bitrate %d: %v", br, err)
 		}
 	}
+	if !ValidBitrate(2000) || !ValidBitrate(5000) || !ValidBitrate(10000) {
+		t.Fatal("the allowed bitrates must be 2/5/10 Mbps")
+	}
 
-	low, err := open(TranscodeOptions{Quality: "480p", Bitrate: 300})
+	low, err := open(TranscodeOptions{Quality: "480p", Bitrate: 2000})
 	if err != nil {
 		t.Fatal(err)
 	}
-	high, err := open(TranscodeOptions{Quality: "480p", Bitrate: 6000})
+	high, err := open(TranscodeOptions{Quality: "480p", Bitrate: 10000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -844,7 +847,7 @@ func TestHLSCodecAndBitrate(t *testing.T) {
 	ph, _ := fetch(t, env, high, 1, 1, filepath.Join(out, "high"))
 	sl, sh := fileSize(t, pl), fileSize(t, ph)
 	if sl*2 > sh {
-		t.Fatalf("300k segment (%d B) should be much smaller than 6000k (%d B)", sl, sh)
+		t.Fatalf("2000k segment (%d B) should be much smaller than 10000k (%d B)", sl, sh)
 	}
 
 	if !slices.Contains(env.svc.Codecs(), CodecH265) {

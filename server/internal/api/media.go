@@ -72,7 +72,7 @@ func probeError(c *gin.Context, err error) error {
 
 // @Summary     获取媒体信息
 // @Description 用 ffprobe 探测媒体文件，返回时长、码率、视频/音频/字幕轨道，以及浏览器能否直接播放（direct_play）。
-// @Description transcode_codecs 列出服务器可以转码输出的视频编码。
+// @Description transcode_codecs 列出服务器可以转码输出的视频编码（只有 h265，为空表示该服务器不能转码）。
 // @Tags     媒体
 // @Produce  json
 // @Param    path query string true "媒体文件的虚拟路径"
@@ -107,7 +107,7 @@ func (a *API) mediaInfo(c *gin.Context) {
 
 // @Summary     创建转码会话
 // @Description 为视频创建 HLS 会话，分片按需转码。
-// @Description quality 可选 original、1080p、720p、480p；bitrate 为视频码率（kbps，0 为自动）；codec 为输出编码 h264 或 h265（省略时默认 h265，服务器不支持 HEVC 时为 h264）。
+// @Description quality 可选 original、1080p、720p、480p；bitrate 为视频码率，只能是 2000、5000、10000（kbps），省略时用画质档的默认码率；codec 只有 h265（输出统一为 HEVC）。
 // @Description audio_track 为音轨序号。返回会话 ID 与播放列表地址。
 // @Tags     媒体
 // @Accept   json
@@ -146,10 +146,14 @@ func (a *API) mediaTranscode(c *gin.Context) {
 
 // @Summary     获取转码播放列表
 // @Description 返回该会话的 m3u8 播放列表；分片在请求时按需转码。
+// @Description 除了登录凭据，也接受服务端签发的永久签名（v 与 s），此时分片 URL 会携带同样的签名，
+// @Description 并把响应标记为可公开缓存，供 CDN 缓存转码结果。签名请求不要求该会话属于当前用户。
 // @Tags     媒体
 // @Param    id path string true "转码会话 ID"
+// @Param    v query string false "内容版本（CDN 直链使用）"
+// @Param    s query string false "服务端签发的永久签名（CDN 直链使用，与 v 配对）"
 // @Success  200 {string} binary "HLS 播放列表（m3u8，Content-Type: application/vnd.apple.mpegurl）"
-// @Failure  401 {object} ErrorResponse "未登录或会话已失效"
+// @Failure  401 {object} ErrorResponse "未登录或会话已失效，且未提供有效签名"
 // @Failure  404 {object} ErrorResponse "会话不存在或已停止"
 // @Security bearerAuth
 // @Router   /media/hls/{id}/index.m3u8 [get]
@@ -158,6 +162,20 @@ func (a *API) mediaHLSPlaylist(c *gin.Context) {
 	query := ""
 	if t := c.Query("access_token"); t != "" {
 		query = "access_token=" + url.QueryEscape(t)
+	}
+	if version, ok := c.Get(ctxSignedVersion); ok {
+		// The signed playlist's segments carry the same signature so the edge
+		// can cache the whole ladder, not just the manifest.
+		sig := a.Auth.CDNSignature(media.HLSPlaylistPath(id), version.(string))
+		query = "v=" + url.QueryEscape(version.(string)) + "&s=" + url.QueryEscape(sig)
+		pl, err := a.Media.SignedPlaylist(id, query)
+		if err != nil {
+			fail(c, err)
+			return
+		}
+		c.Header("Cache-Control", "public, max-age=3600")
+		c.Data(http.StatusOK, "application/vnd.apple.mpegurl", []byte(pl))
+		return
 	}
 	pl, err := a.Media.Playlist(id, principal(c).User.ID, query)
 	if err != nil {
@@ -170,11 +188,15 @@ func (a *API) mediaHLSPlaylist(c *gin.Context) {
 
 // @Summary     获取转码分片
 // @Description 返回 MPEG-TS 分片数据，首次请求时按需转码并缓存。
+// @Description 除了登录凭据，也接受服务端签发的永久签名（v 与 s）：签名请求只返回已生成的分片，
+// @Description 不触发转码，并把响应标记为可公开缓存，供 CDN 缓存转码结果。
 // @Tags     媒体
 // @Param    id path string true "转码会话 ID"
 // @Param    file path string true "分片文件名，形如 0.ts"
+// @Param    v query string false "内容版本（CDN 直链使用）"
+// @Param    s query string false "服务端签发的永久签名（CDN 直链使用，与 v 配对）"
 // @Success  200 {string} binary "MPEG-TS 分片数据（按需转码后返回，Content-Type: video/mp2t）"
-// @Failure  401 {object} ErrorResponse "未登录或会话已失效"
+// @Failure  401 {object} ErrorResponse "未登录或会话已失效，且未提供有效签名"
 // @Failure  404 {object} ErrorResponse "会话不存在、已停止或分片不存在"
 // @Security bearerAuth
 // @Router   /media/hls/{id}/{file} [get]
@@ -183,6 +205,17 @@ func (a *API) mediaHLSSegment(c *gin.Context) {
 	n, err := strconv.Atoi(strings.TrimSuffix(file, ".ts"))
 	if err != nil || !strings.HasSuffix(file, ".ts") {
 		fail(c, media.ErrSessionNotFound)
+		return
+	}
+	if _, signed := c.Get(ctxSignedVersion); signed {
+		p, ok := a.Media.SegmentFile(id, n)
+		if !ok {
+			fail(c, media.ErrSessionNotFound)
+			return
+		}
+		c.Header("Content-Type", "video/mp2t")
+		c.Header("Cache-Control", "public, max-age=31536000, immutable")
+		http.ServeFile(c.Writer, c.Request, p)
 		return
 	}
 	p, err := a.Media.Segment(c.Request.Context(), id, principal(c).User.ID, n)

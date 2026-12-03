@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"os/exec"
-	"slices"
 	"strings"
 	"time"
 )
@@ -36,26 +35,21 @@ func (s *Service) hasEncoder(name string) bool {
 	return s.encoders[name]
 }
 
-// DefaultCodec is the codec used when a request does not name one: HEVC when
-// the server can encode it (smaller segments at the same quality), else H.264.
-func (s *Service) DefaultCodec() string {
-	if slices.Contains(s.Codecs(), CodecH265) {
-		return CodecH265
-	}
-	return CodecH264
+// CanEncodeHEVC reports whether this server can produce HEVC segments.
+func (s *Service) CanEncodeHEVC() bool {
+	return s.hasFFmpeg && (s.hasEncoder("libx265") || s.hasEncoder(encoderForCodec(s.transcode.Encoder, CodecH265)))
 }
 
-// Codecs lists the output codecs transcode sessions can produce on this
-// server. H.264 is always offered when ffmpeg is present (it is the
-// historical default); HEVC needs libx265 or the HEVC variant of the
-// configured hardware encoder.
+// DefaultCodec is the codec used when a request does not name one. Transcoding
+// only produces HEVC: it halves the bitrate at the same quality, which matters
+// both for playback and for the CDN cache budget.
+func (s *Service) DefaultCodec() string { return CodecH265 }
+
+// Codecs lists the output codecs transcode sessions can produce. HEVC is the
+// only one offered; a server without an HEVC encoder simply cannot transcode.
 func (s *Service) Codecs() []string {
-	if !s.hasFFmpeg {
-		return []string{}
+	if s.CanEncodeHEVC() {
+		return []string{CodecH265}
 	}
-	out := []string{CodecH264}
-	if s.hasEncoder("libx265") || s.hasEncoder(encoderForCodec(s.transcode.Encoder, CodecH265)) {
-		out = append(out, CodecH265)
-	}
-	return out
+	return []string{}
 }

@@ -38,6 +38,9 @@ type Service struct {
 	fpMemo *fingerprintMemo
 
 	hls *hlsManager
+	// hlsIdx persists the metadata of transcode sessions so their cached
+	// output stays reachable (and CDN-warmable) across restarts.
+	hlsIdx *hlsIndex
 
 	encodersOnce sync.Once
 	encoders     map[string]bool
@@ -53,6 +56,7 @@ func New(ffmpegBin, ffprobeBin string, c *cache.Manager, ts config.TranscodeSett
 		s.ffprobe = p
 	}
 	s.hasFFmpeg = s.ffmpeg != "" && s.ffprobe != ""
+	s.hlsIdx = newHLSIndex(s.hlsWarmIndexPath())
 	s.hls = newHLSManager(s)
 	c.IsActive = s.hls.isActive
 	c.OnEvict = s.hls.forget

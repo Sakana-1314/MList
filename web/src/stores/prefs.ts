@@ -3,7 +3,6 @@ import { ref, watch } from 'vue'
 
 export type ThemePref = 'auto' | 'light' | 'dark'
 export type ViewMode = 'list' | 'grid'
-export type VideoCodec = 'h264' | 'h265'
 
 const KEY = 'ml_prefs'
 
@@ -11,12 +10,7 @@ interface PrefsData {
   theme: ThemePref
   viewMode: ViewMode
   siderCollapsed: boolean
-  /**
-   * 用户选择的转码输出编码；null 为默认（浏览器与服务器都支持时用 HEVC，否则 H.264）。
-   * 早期版本存的 videoCodec 总是 h264（未必是用户选的），因此换了字段名，不再读取它。
-   */
-  transcodeCodec: VideoCodec | null
-  /** 转码视频码率（kbps），0 为按画质自动 */
+  /** 转码视频码率（kbps），取值只能是 2000 / 5000 / 10000 */
   videoBitrate: number
 }
 
@@ -34,18 +28,18 @@ export const usePrefsStore = defineStore('prefs', () => {
   const theme = ref<ThemePref>(saved.theme === 'light' || saved.theme === 'dark' ? saved.theme : 'auto')
   const viewMode = ref<ViewMode>(saved.viewMode === 'grid' ? 'grid' : 'list')
   const siderCollapsed = ref<boolean>(!!saved.siderCollapsed)
-  const transcodeCodec = ref<VideoCodec | null>(
-    saved.transcodeCodec === 'h265' || saved.transcodeCodec === 'h264' ? saved.transcodeCodec : null,
+  // 服务端只接受这三个码率；旧版本存下的其它值（含 0 = 自动）统一回落到 5 Mbps。
+  const BITRATES = [2000, 5000, 10000]
+  const videoBitrate = ref<number>(
+    BITRATES.includes(Number(saved.videoBitrate)) ? Number(saved.videoBitrate) : 5000,
   )
-  const videoBitrate = ref<number>(typeof saved.videoBitrate === 'number' && saved.videoBitrate > 0 ? saved.videoBitrate : 0)
 
-  watch([theme, viewMode, siderCollapsed, transcodeCodec, videoBitrate], () => {
+  watch([theme, viewMode, siderCollapsed, videoBitrate], () => {
     try {
       const data: PrefsData = {
         theme: theme.value,
         viewMode: viewMode.value,
         siderCollapsed: siderCollapsed.value,
-        transcodeCodec: transcodeCodec.value,
         videoBitrate: videoBitrate.value,
       }
       localStorage.setItem(KEY, JSON.stringify(data))
@@ -58,5 +52,5 @@ export const usePrefsStore = defineStore('prefs', () => {
     theme.value = theme.value === 'auto' ? 'light' : theme.value === 'light' ? 'dark' : 'auto'
   }
 
-  return { theme, viewMode, siderCollapsed, transcodeCodec, videoBitrate, cycleTheme }
+  return { theme, viewMode, siderCollapsed, videoBitrate, cycleTheme }
 })

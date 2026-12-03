@@ -34,7 +34,10 @@
 ## 转码
 
 - `transcode.encoder`：`libx264` / `h264_videotoolbox` / `h264_nvenc` / `h264_qsv` / `h264_vaapi`。
-  用户选择 H.265 输出时使用同一硬件的 HEVC 编码器（软件编码为 libx265）。
+  配置的编码器决定使用哪套硬件；**输出统一为 HEVC**（对应的 hevc_ 编码器，
+  软件编码为 libx265）。服务器没有 HEVC 编码器时转码不可用，只能直连播放。
+- 转码码率只有三档：`2000`、`5000`、`10000` kbps；省略时按画质档的默认值
+  （原画/1080p = 10 Mbps，720p = 5 Mbps，480p = 2 Mbps）。
 - `transcode.preset`：越快画质越低（`ultrafast` … `medium`）。
 - `transcode.max_sessions`：同时运行的 ffmpeg 进程上限。
 - `transcode.segment_seconds`：HLS 分片时长（2–20 秒）。
@@ -73,6 +76,8 @@
 - 预热默认只在**每天 01:00–06:00**（服务器本地时间）进行，可用
   `cdn.schedule` / `MLIST_CDN_SCHEDULE` 修改（支持 `22:00-06:00` 这类跨午夜时段）；
   时段结束时正在进行的预热会暂停，下一时段自动继续。
+- 已生成的转码分片也会一起预热：播放时产生的 HLS 输出保留在转码缓存里，
+  预热任务会连同播放列表和分片一起推到边缘（不会为了预热额外转码）。
 - 预热结果保存在 `data/cdn-warm.json`，重启后只补查未命中与新增文件。
 - 管理员可在 `GET /api/v1/admin/cdn` 查看进度，`POST /api/v1/admin/cdn/warm`
   立即触发一轮。

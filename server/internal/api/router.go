@@ -146,8 +146,11 @@ func Register(r *gin.Engine, d Deps) {
 
 	g.GET("/media/info", a.mediaInfo)
 	g.POST("/media/transcode", a.mediaTranscode)
-	g.GET("/media/hls/:id/index.m3u8", a.mediaHLSPlaylist)
-	g.GET("/media/hls/:id/:file", a.mediaHLSSegment)
+	// HLS output is cacheable too: the signed variants are what the CDN warmer
+	// fetches so transcoded segments are served from the edge.
+	hls := v1.Group("", a.authenticateHLS)
+	hls.GET("/media/hls/:id/index.m3u8", a.mediaHLSPlaylist)
+	hls.GET("/media/hls/:id/:file", a.mediaHLSSegment)
 	g.DELETE("/media/hls/:id", a.mediaHLSStop)
 	g.GET("/media/audio", a.mediaAudio)
 	g.GET("/media/subtitle", a.mediaSubtitle)

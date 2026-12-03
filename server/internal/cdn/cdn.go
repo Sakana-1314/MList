@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Sakana-1314/MList/server/internal/config"
+	"github.com/Sakana-1314/MList/server/internal/media"
 	"github.com/Sakana-1314/MList/server/internal/store"
 	"github.com/Sakana-1314/MList/server/internal/vfs"
 )
@@ -31,6 +32,13 @@ import (
 // Signer signs a virtual path at a content version. auth.Service implements it.
 type Signer interface {
 	CDNSignature(vpath, version string) string
+}
+
+// HLSWarmProvider reports the transcoded output that is already on disk.
+// media.Service implements it.
+type HLSWarmProvider interface {
+	HLSWarmTargets() []media.HLSWarmTarget
+	HLSVersion(id string) (string, bool)
 }
 
 // Version derives the cache-busting version of a file from its size and
@@ -140,9 +148,11 @@ type Service struct {
 	cfg  config.CDNSettings
 	base *url.URL
 	sign Signer
-	st   *store.Store
-	doh  *Resolver
-	stt  *state
+	// hls supplies transcoded output to warm (nil disables that part).
+	hls HLSWarmProvider
+	st  *store.Store
+	doh *Resolver
+	stt *state
 	// sched is the daily window during which automatic passes run.
 	sched schedule
 
@@ -174,7 +184,7 @@ const (
 
 // New creates the warmer. A configured-but-invalid domain is an error so the
 // operator notices a typo at startup; an empty domain simply disables it.
-func New(cfg config.CDNSettings, st *store.Store, sign Signer, dataDir string) (*Service, error) {
+func New(cfg config.CDNSettings, st *store.Store, sign Signer, hls HLSWarmProvider, dataDir string) (*Service, error) {
 	// Defensive defaults: the app normalizes the config, but tests and other
 	// callers may hand over a zero value.
 	if cfg.Concurrency <= 0 {
@@ -185,7 +195,7 @@ func New(cfg config.CDNSettings, st *store.Store, sign Signer, dataDir string) (
 	}
 	cfg.Paths = normalizePaths(cfg.Paths)
 	s := &Service{
-		cfg: cfg, st: st, sign: sign, stop: make(chan struct{}),
+		cfg: cfg, st: st, sign: sign, hls: hls, stop: make(chan struct{}),
 		nodes: map[string]*NodeStatus{}, clients: map[string]*http.Client{},
 	}
 	s.plain = &http.Client{Transport: &http.Transport{
@@ -331,10 +341,10 @@ func (s *Service) Stop() {
 }
 
 type target struct {
-	VPath   string
-	Name    string
-	Size    int64
-	ModTime time.Time
+	// Key identifies the URL in the persisted state and the admin view.
+	Key  string
+	URL  string
+	Size int64 // expected Content-Length; 0 when it is not known (HLS output)
 }
 
 // run performs one warming pass. A cancelled parent context (the end of the
@@ -385,6 +395,9 @@ func (s *Service) run(parent context.Context) {
 		s.lastErr = err.Error()
 		s.mu.Unlock()
 		return
+	}
+	if s.hls != nil {
+		targets = append(targets, s.collectHLS(ctx)...)
 	}
 	s.mu.Lock()
 	s.discovered = len(targets)
@@ -509,9 +522,12 @@ func (s *Service) collect(ctx context.Context) ([]target, int, error) {
 			if err != nil {
 				return nil
 			}
+			vp := path.Join("/", w.name, filepath.ToSlash(rel))
+			version := Version(fi.Size(), fi.ModTime())
 			t := target{
-				VPath: path.Join("/", w.name, filepath.ToSlash(rel)), Name: name,
-				Size: fi.Size(), ModTime: fi.ModTime(),
+				Key:  vp,
+				URL:  s.urlFor(vp, name, version, s.sign.CDNSignature(vp, version)),
+				Size: fi.Size(),
 			}
 			idx, dup := seen[p]
 			if !dup {
@@ -531,6 +547,40 @@ func (s *Service) collect(ctx context.Context) ([]target, int, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Size < out[j].Size })
 	return out, skipped, nil
+}
+
+// collectHLS lists the transcoded output already on disk (segments produced by
+// earlier playback) so it is pushed to the edge as well. Warming never encodes
+// anything: it only uploads output that already exists.
+func (s *Service) collectHLS(ctx context.Context) []target {
+	if s.hls == nil {
+		return nil
+	}
+	var out []target
+	for _, tw := range s.hls.HLSWarmTargets() {
+		if ctx.Err() != nil {
+			break
+		}
+		version, ok := s.hls.HLSVersion(tw.ID)
+		if !ok {
+			continue
+		}
+		// The playlist is small but caches the whole ladder's entry point.
+		u := *s.base
+		u.Path = path.Join(strings.TrimRight(s.base.Path, "/"), "api/v1/media/hls", tw.ID, "index.m3u8")
+		q := url.Values{}
+		q.Set("v", version)
+		q.Set("s", s.sign.CDNSignature(media.HLSPlaylistPath(tw.ID), version))
+		u.RawQuery = q.Encode()
+		out = append(out, target{Key: "hls:" + tw.ID + "/index.m3u8", URL: u.String()})
+		for _, seg := range tw.Segments {
+			su := *s.base
+			su.Path = path.Join(strings.TrimRight(s.base.Path, "/"), "api/v1/media/hls", tw.ID, strconv.Itoa(seg.Index)+".ts")
+			su.RawQuery = u.RawQuery
+			out = append(out, target{Key: "hls:" + tw.ID + "/" + strconv.Itoa(seg.Index) + ".ts", URL: su.String(), Size: seg.Size})
+		}
+	}
+	return out
 }
 
 var skipDirs = map[string]bool{
@@ -567,13 +617,12 @@ func (s *Service) nodesFor(ctx context.Context) []string {
 }
 
 func (s *Service) warmFile(ctx context.Context, t target, nodes []string) {
-	version := Version(t.Size, t.ModTime)
-	u := s.urlFor(t.VPath, t.Name, version, s.sign.CDNSignature(t.VPath, version))
+	u := t.URL
 	if len(nodes) == 0 {
 		nodes = []string{""}
 	}
 	s.mu.Lock()
-	s.current = t.VPath
+	s.current = t.Key
 	s.mu.Unlock()
 
 	fctx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.TimeoutMinutes)*time.Minute)
@@ -611,17 +660,17 @@ func (s *Service) warmFile(ctx context.Context, t target, nodes []string) {
 	default:
 		st = StatusFailed
 	}
-	rec := fileRecord{Version: version, Size: t.Size, Status: st, Nodes: res, CheckedAt: time.Now()}
+	rec := fileRecord{Size: t.Size, Status: st, Nodes: res, CheckedAt: time.Now()}
 	if st != StatusCached {
 		rec.Error = strings.Join(errs, "; ")
 	}
-	s.stt.put(t.VPath, rec)
+	s.stt.put(t.Key, rec)
 
 	s.mu.Lock()
 	s.bytes += bytes
 	s.done++
 	s.recent = append([]FileStatus{{
-		Path: t.VPath, Size: t.Size, Status: st, Nodes: res, Error: rec.Error, CheckedAt: rec.CheckedAt,
+		Path: t.Key, Size: t.Size, Status: st, Nodes: res, Error: rec.Error, CheckedAt: rec.CheckedAt,
 	}}, s.recent...)
 	if len(s.recent) > recentLimit {
 		s.recent = s.recent[:recentLimit]
@@ -630,9 +679,9 @@ func (s *Service) warmFile(ctx context.Context, t target, nodes []string) {
 	s.mu.Unlock()
 
 	if st == StatusCached {
-		slog.Debug("cdn: 已缓存", "path", t.VPath, "nodes", len(nodes), "bytes", bytes)
+		slog.Debug("cdn: 已缓存", "path", t.Key, "nodes", len(nodes), "bytes", bytes)
 	} else {
-		slog.Warn("cdn: 预热未完成", "path", t.VPath, "status", st, "nodes", res, "err", rec.Error)
+		slog.Warn("cdn: 预热未完成", "path", t.Key, "status", st, "nodes", res, "err", rec.Error)
 	}
 	if done%50 == 0 {
 		slog.Info("cdn: 预热进度", "done", done, "bytes", total)

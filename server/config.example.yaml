@@ -62,6 +62,8 @@ services:
   smb_workgroup: "WORKGROUP"
 
 # 视频实时转码（HLS）。
+# 输出编码固定为 H.265 / HEVC；这里的编码器只是选择用哪套硬件，
+# 实际使用对应的 hevc_ 编码器（软件编码为 libx265）。
 transcode:
   # libx264（软件）/ h264_videotoolbox（macOS）/ h264_nvenc（NVIDIA）/ h264_qsv（Intel）/ h264_vaapi（Linux）
   encoder: "libx264"
