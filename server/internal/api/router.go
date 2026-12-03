@@ -135,9 +135,6 @@ func Register(r *gin.Engine, d Deps) {
 	raw := v1.Group("", a.authenticateRaw)
 	raw.GET("/fs/raw", a.fsRaw)
 	raw.HEAD("/fs/raw", a.fsRaw)
-	// Same as /fs/raw; the trailing name is ignored and only makes browsers show the real file name.
-	raw.GET("/fs/raw/:name", a.fsRawNamed)
-	raw.HEAD("/fs/raw/:name", a.fsRawNamed)
 	g.GET("/fs/text", a.fsText)
 	g.PUT("/fs/file", a.fsPut)
 	g.POST("/fs/mkdir", a.fsMkdir)

@@ -22,7 +22,7 @@ type staticSigner struct{}
 
 func (staticSigner) CDNSignature(vpath, version string) string { return "sig-" + version }
 
-func TestVersionAndCacheName(t *testing.T) {
+func TestVersion(t *testing.T) {
 	v := Version(1234, time.Unix(1700000000, 0))
 	if v != Version(1234, time.Unix(1700000000, 0)) {
 		t.Fatal("version is not stable")
@@ -32,14 +32,6 @@ func TestVersionAndCacheName(t *testing.T) {
 	}
 	if v == Version(1234, time.Unix(1700000001, 0)) {
 		t.Fatal("version ignores the mtime")
-	}
-	// Cloudflare decides what it caches from the URL extension.
-	for name, want := range map[string]string{
-		"movie.mkv": "movie.mp4", "clip.mp4": "clip.mp4", "a.b.mov": "a.b.mp4", "noext": "noext.mp4",
-	} {
-		if got := CacheName(name); got != want {
-			t.Fatalf("CacheName(%q) = %q, want %q", name, got, want)
-		}
 	}
 }
 
@@ -120,7 +112,7 @@ func TestWarmFileStoresAndVerifies(t *testing.T) {
 	if got := rec.Nodes["direct"]; got != "HIT" {
 		t.Fatalf("node status = %q", got)
 	}
-	if edge.lastPath != "/api/v1/fs/raw/movie.mp4" {
+	if edge.lastPath != "/api/v1/fs/raw" {
 		t.Fatalf("warmed path = %q", edge.lastPath)
 	}
 	if !strings.Contains(edge.lastQuery, "path=%2Fbucket%2Fmovie.mkv") {

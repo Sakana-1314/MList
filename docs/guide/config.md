@@ -63,8 +63,10 @@
   固定签名**（`v` 与 `s`，不含时间戳），并绑定文件内容版本（大小 + 修改时间）。
   文件不变则 URL 不变、可长期缓存；文件变化后 URL 随之改变，CDN 自然换用新的
   缓存条目。
-- 响应带 `Cache-Control: public` 与长 `max-age`，URL 末段统一为 `.mp4`，
-  以兼容 Cloudflare 按扩展名判断缓存的行为。
+- 响应带 `Cache-Control: public` 与长 `max-age`；文件名通过
+  `Content-Disposition` 提供，URL 不需要文件名后缀。Cloudflare 侧需对
+  `/api/v1/fs/raw` 且带签名参数（`s=`）的请求开启缓存，可用一条
+  Cache Rule 实现（本仓库的部署已配置）。
 - 预热通过腾讯 DoH JSON 接口（`https://doh.pub/dns-query`）解析域名，
   对每个 A/AAAA 地址各请求一次，并读取 `cf-cache-status` 确认 `HIT`；
   `DYNAMIC` / `BYPASS` 会记录为「不可缓存」。
