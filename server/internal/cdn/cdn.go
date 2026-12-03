@@ -41,14 +41,6 @@ func Version(size int64, mtime time.Time) string {
 	return strconv.FormatInt(size, 36) + "-" + strconv.FormatInt(mtime.UnixNano(), 36)
 }
 
-// CacheName is the file name placed at the end of CDN URLs. Cloudflare decides
-// what it caches from the URL extension, so every video is exposed as .mp4
-// (the extension the zone's cache rule gives a long edge TTL). The response
-// still carries the real Content-Type and file name.
-func CacheName(name string) string {
-	return strings.TrimSuffix(name, path.Ext(name)) + ".mp4"
-}
-
 // Cf-cache-status values grouped by meaning. Cloudflare uses a fixed
 // vocabulary; treating unknown values conservatively costs at most one extra
 // download.
@@ -247,7 +239,7 @@ func (s *Service) FileURL(vpath, name string, size int64, mtime time.Time) (stri
 
 func (s *Service) urlFor(vpath, name, version, sig string) string {
 	u := *s.base
-	u.Path = path.Join(strings.TrimRight(s.base.Path, "/"), "api/v1/fs/raw", CacheName(name))
+	u.Path = path.Join(strings.TrimRight(s.base.Path, "/"), "api/v1/fs/raw")
 	u.RawPath = ""
 	q := url.Values{}
 	q.Set("path", vpath)

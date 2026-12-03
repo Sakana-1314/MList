@@ -36,7 +36,7 @@ func TestCDNRawRoute(t *testing.T) {
 			cdnURL = en.CDNURL
 		}
 	}
-	if !strings.HasPrefix(cdnURL, "https://cdn.example.test/api/v1/fs/raw/clip.mp4?") {
+	if !strings.HasPrefix(cdnURL, "https://cdn.example.test/api/v1/fs/raw?") {
 		t.Fatalf("cdn_url = %q", cdnURL)
 	}
 	u, err := url.Parse(cdnURL)
@@ -59,6 +59,10 @@ func TestCDNRawRoute(t *testing.T) {
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "video") {
 		t.Fatalf("Content-Type = %q", ct)
+	}
+	// The real file name comes from the header, not the URL.
+	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, "clip.mkv") {
+		t.Fatalf("Content-Disposition = %q", cd)
 	}
 	// Range requests are served from the same immutable URL.
 	rec = e.do("GET", u.RequestURI(), "", nil, withHeader("Range", "bytes=0-3"))

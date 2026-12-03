@@ -70,7 +70,7 @@ var activeTypes = map[string]bool{
 // @Description 响应头带 Content-Type 与 Accept-Ranges；download 为 true 时以附件形式下载（Content-Disposition: attachment）。
 // @Description 对可能被浏览器执行脚本的类型会附加 CSP sandbox。
 // @Description 除登录凭据外，还可以携带服务端签发的永久签名（v 与 s）：签名不包含时间戳，仅供 CDN 回源使用，
-// @Description 响应会带 Cache-Control: public 与长 max-age，URL 末段统一为 .mp4 以便 CDN 按扩展名缓存。
+// @Description 响应会带 Cache-Control: public 与长 max-age，供 CDN 按签名参数缓存整个对象。
 // @Tags     文件
 // @Param    path query string true "文件的虚拟路径"
 // @Param    download query boolean false "为 true 时以附件形式下载（Content-Disposition: attachment）"
@@ -145,7 +145,7 @@ func serveRaw(c *gin.Context, fsys *vfs.FS, vpath string) {
 	h := c.Writer.Header()
 	h.Set("Content-Type", ct)
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Cache-Control", "private, no-cache")
+	h.Set("Cache-Control", "private, no-store")
 	disposition := "inline"
 	if d := c.Query("download"); d == "1" || d == "true" {
 		disposition = "attachment"
@@ -157,24 +157,6 @@ func serveRaw(c *gin.Context, fsys *vfs.FS, vpath string) {
 	}
 	http.ServeContent(c.Writer, c.Request, "", fi.ModTime(), f)
 }
-
-// @Summary     读取原始文件并显示文件名
-// @Description 与读取原始文件接口行为完全相同，只是 URL 末尾带上文件名，便于浏览器保存或下载时显示真实文件名。
-// @Description 末尾的名称由服务端忽略，实际读取的路径仍取自 path 参数。
-// @Description CDN 直链使用该形式并让末段以 .mp4 结尾，以便按扩展名命中缓存。
-// @Tags     文件
-// @Param    name path string true "文件名，仅用于让浏览器显示真实文件名，服务端忽略"
-// @Param    path query string true "文件的虚拟路径（实际使用的路径）"
-// @Param    download query boolean false "为 true 时以附件形式下载"
-// @Param    v query string false "内容版本（CDN 直链使用，由文件大小与修改时间生成）"
-// @Param    s query string false "服务端签发的永久签名（CDN 直链使用，与 v 配对）"
-// @Success  200 {string} binary "完整文件内容"
-// @Success  206 {string} binary "Range 请求命中的部分内容"
-// @Failure  401 {object} ErrorResponse "未登录或会话已失效，且未提供有效签名"
-// @Failure  404 {object} ErrorResponse "文件不存在"
-// @Security bearerAuth
-// @Router   /fs/raw/{name} [get]
-func (a *API) fsRawNamed(c *gin.Context) { a.fsRaw(c) }
 
 const maxTextSize = 4 << 20
 

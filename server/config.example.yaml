@@ -94,7 +94,7 @@ search:
 # CDN 缓存预热：把视频文件通过 CDN 域名请求一遍，让 Cloudflare 等
 # 边缘节点缓存下来。域名必须通过环境变量 MLIST_CDN_DOMAIN 配置
 # （例如 https://files.example.com），留空即关闭。签名永久有效，
-# 地址形如 /api/v1/fs/raw/<文件名>.mp4?path=…&v=…&s=…，
+# 地址形如 /api/v1/fs/raw?path=…&v=…&s=…，
 # 云厂商按 URL 末段的 .mp4 扩展名决定是否缓存并长期保留。
 cdn:
   # 要扫描的虚拟路径，留空为全部桶。可被 MLIST_CDN_PATHS 覆盖（逗号分隔）。
