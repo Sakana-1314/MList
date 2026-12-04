@@ -120,6 +120,66 @@ type Totals struct {
 	BytesWarmed int64 `json:"bytes_warmed"` // 累计下载并写入 CDN 的字节数
 }
 
+// NodeCacheStatus is the edge-cache state of one file on one CDN address.
+//
+// @Description 单个边缘节点上该文件的缓存状态
+type NodeCacheStatus struct {
+	Address string `json:"address"`          // 节点地址（DoH 解析的 A/AAAA 记录）
+	Colo    string `json:"colo,omitempty"`   // Cloudflare 机房代码（cf-ray 后缀）
+	Status  string `json:"status,omitempty"` // cf-cache-status 原值：HIT / MISS / DYNAMIC / BYPASS 等
+	Age     int    `json:"age,omitempty"`    // 响应头 Age（秒），HIT 时为缓存已存在的时间
+	Error   string `json:"error,omitempty"`  // 请求失败的原因
+}
+
+// FileCacheStatus is the CDN cache state of one video.
+//
+// @Description 单个视频在 CDN 上的缓存状态
+type FileCacheStatus struct {
+	Enabled bool              `json:"enabled"`          // 服务器是否配置了 CDN 域名
+	Domain  string            `json:"domain,omitempty"` // CDN 域名
+	URL     string            `json:"url,omitempty"`    // 探测所用的永久签名直链
+	Cached  bool              `json:"cached"`           // 是否所有节点都命中缓存
+	Nodes   []NodeCacheStatus `json:"nodes"`            // 各节点的缓存状态
+}
+
+// FileCacheStatus probes the current edge-cache state of a file with a HEAD
+// request through every DoH-resolved address. It never populates the cache:
+// HEAD does not make Cloudflare store an object.
+func (s *Service) FileCacheStatus(ctx context.Context, vpath, name string, size int64, mtime time.Time) FileCacheStatus {
+	st := FileCacheStatus{Nodes: []NodeCacheStatus{}}
+	if !s.cfg.Enabled() {
+		return st
+	}
+	u, ok := s.FileURL(vpath, name, size, mtime)
+	if !ok {
+		return st
+	}
+	st.Enabled, st.Domain, st.URL = true, s.cfg.Domain, u
+	nodes := s.nodesFor(ctx)
+	if len(nodes) == 0 {
+		nodes = []string{""}
+	}
+	all := true
+	for _, ip := range nodes {
+		key := ip
+		if key == "" {
+			key = "direct"
+		}
+		n := NodeCacheStatus{Address: key}
+		p, _, err := s.probe(ctx, s.clientFor(ip), http.MethodHead, u, false)
+		n.Status, n.Colo, n.Age = p.status(), p.colo, p.age
+		if err != nil {
+			n.Error = err.Error()
+			all = false
+		} else if cacheState(p.cache) != cacheHit {
+			all = false
+		}
+		st.Nodes = append(st.Nodes, n)
+	}
+	st.Cached = all
+	return st
+}
+
 // Status is the admin view of the warmer.
 //
 // @Description CDN 缓存预热状态
@@ -806,6 +866,7 @@ type response struct {
 	cache  string
 	colo   string
 	length int64
+	age    int
 }
 
 func (p *response) status() string { return strings.ToUpper(p.cache) }
@@ -824,11 +885,13 @@ func (s *Service) probe(ctx context.Context, client *http.Client, method, u stri
 		return &response{}, 0, err
 	}
 	defer resp.Body.Close()
+	age, _ := strconv.Atoi(strings.TrimSpace(resp.Header.Get("age")))
 	p := &response{
 		code:   resp.StatusCode,
 		cache:  strings.TrimSpace(resp.Header.Get("cf-cache-status")),
 		colo:   coloOf(resp.Header.Get("cf-ray")),
 		length: resp.ContentLength,
+		age:    age,
 	}
 	if !drain {
 		return p, 0, nil

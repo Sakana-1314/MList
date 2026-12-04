@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 
 import { NAlert, NIcon, NSelect, NSpin, useMessage, type SelectOption } from 'naive-ui'
 import { InformationCircleOutline } from '@vicons/ionicons5'
 import type HlsType from 'hls.js'
-import type { Entry, MediaInfo, Quality } from '@/api/types'
+import type { CDNCacheNode, Entry, MediaInfo, Quality } from '@/api/types'
 import { fsApi } from '@/api/fs'
 import { mediaApi } from '@/api/media'
 import { buildUrl, withToken } from '@/api/http'
@@ -80,6 +80,46 @@ const hevcPlayable = browserPlaysHevc()
  * 画质下拉里的转码档会被禁用，只保留原画直连。
  */
 const transcodePlayable = hevcPlayable
+
+/** Cloudflare 响应头的 cf-cache-status 文案 */
+const CACHE_STATUS_TEXT: Record<string, string> = {
+  HIT: '已缓存',
+  STALE: '缓存已过期但仍在用',
+  REVALIDATED: '已重新验证',
+  UPDATED: '已更新',
+  MISS: '未缓存',
+  EXPIRED: '缓存已过期',
+  DYNAMIC: 'CDN 不缓存',
+  BYPASS: '绕过缓存',
+  NONE: '未经过 CDN',
+}
+
+/** 汇总文案：全部命中 / 部分命中 / 未缓存 / 未经过 CDN */
+const cdnCacheSummary = computed(() => {
+  const c = info.value?.cdn_cache
+  if (!c?.enabled) return '未配置 CDN'
+  const nodes = c.nodes ?? []
+  if (!nodes.length) return '无法解析 CDN 节点'
+  if (c.cached) return `已缓存（${nodes.length} 个节点）`
+  const never = nodes.filter((n) => n.status === 'DYNAMIC' || n.status === 'BYPASS' || n.status === 'NONE').length
+  if (never === nodes.length) return 'CDN 不缓存该文件'
+  if (nodes.some((n) => n.status === 'HIT')) return '部分节点已缓存'
+  if (nodes.some((n) => n.error)) return '查询失败'
+  return '未缓存'
+})
+
+function cdnNodeText(n: CDNCacheNode): string {
+  if (n.error) return '查询失败：' + n.error
+  const text = CACHE_STATUS_TEXT[n.status ?? ''] || n.status || '未知'
+  return n.age && n.age > 0 ? `${text} · 已存在 ${formatAge(n.age)}` : text
+}
+
+function formatAge(sec: number): string {
+  if (sec < 60) return `${sec} 秒`
+  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟`
+  if (sec < 86400) return `${Math.floor(sec / 3600)} 小时`
+  return `${Math.floor(sec / 86400)} 天`
+}
 
 const transcoding = computed(() => mode.value !== 'direct' || audioTrack.value !== 0)
 
@@ -423,6 +463,14 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="info.subtitles.length"><span>字幕</span>{{ info.subtitles.length }} 条</div>
             <div><span>直连</span>{{ info.direct_play ? '浏览器可直接播放' : '需要转码' }}</div>
+            <div v-if="info.cdn_cache?.enabled">
+              <span>缓存状态</span>{{ cdnCacheSummary }}
+            </div>
+            <template v-if="info.cdn_cache?.enabled">
+              <div v-for="n in info.cdn_cache.nodes" :key="'cdn-' + n.address" class="cdn-node">
+                <span>{{ n.colo || n.address }}</span>{{ cdnNodeText(n) }}
+              </div>
+            </template>
           </template>
           <div v-else>无法获取媒体信息（服务器可能未安装 ffmpeg）</div>
         </div>
@@ -569,6 +617,13 @@ onBeforeUnmount(() => {
   min-width: 52px;
   margin-right: 8px;
   opacity: 0.6;
+}
+.info-float .cdn-node {
+  padding-left: 12px;
+  opacity: 0.85;
+}
+.info-float .cdn-node span {
+  min-width: 40px;
 }
 .fade-enter-active,
 .fade-leave-active {

@@ -602,6 +602,37 @@
         "title": "错误响应",
         "type": "object"
       },
+      "FileCacheStatus": {
+        "description": "单个视频在 CDN 上的缓存状态",
+        "properties": {
+          "cached": {
+            "description": "是否所有节点都命中缓存",
+            "type": "boolean"
+          },
+          "domain": {
+            "description": "CDN 域名",
+            "type": "string"
+          },
+          "enabled": {
+            "description": "服务器是否配置了 CDN 域名",
+            "type": "boolean"
+          },
+          "nodes": {
+            "description": "各节点的缓存状态",
+            "items": {
+              "$ref": "#/components/schemas/NodeCacheStatus"
+            },
+            "type": "array",
+            "uniqueItems": false
+          },
+          "url": {
+            "description": "探测所用的永久签名直链",
+            "type": "string"
+          }
+        },
+        "title": "单个视频在 CDN 上的缓存状态",
+        "type": "object"
+      },
       "FileStatus": {
         "description": "单个视频的预热结果",
         "properties": {
@@ -782,6 +813,10 @@
             "description": "总码率（bps）",
             "type": "integer"
           },
+          "cdn_cache": {
+            "$ref": "#/components/schemas/FileCacheStatus",
+            "description": "该文件在 CDN 各边缘节点的缓存状态"
+          },
           "direct_play": {
             "description": "浏览器大概率可直接播放（无需转码）",
             "type": "boolean"
@@ -830,6 +865,33 @@
           "path"
         ],
         "title": "新建目录的请求体",
+        "type": "object"
+      },
+      "NodeCacheStatus": {
+        "description": "单个边缘节点上该文件的缓存状态",
+        "properties": {
+          "address": {
+            "description": "节点地址（DoH 解析的 A/AAAA 记录）",
+            "type": "string"
+          },
+          "age": {
+            "description": "响应头 Age（秒），HIT 时为缓存已存在的时间",
+            "type": "integer"
+          },
+          "colo": {
+            "description": "Cloudflare 机房代码（cf-ray 后缀）",
+            "type": "string"
+          },
+          "error": {
+            "description": "请求失败的原因",
+            "type": "string"
+          },
+          "status": {
+            "description": "cf-cache-status 原值：HIT / MISS / DYNAMIC / BYPASS 等",
+            "type": "string"
+          }
+        },
+        "title": "单个边缘节点上该文件的缓存状态",
         "type": "object"
       },
       "NodeStatus": {
@@ -3714,7 +3776,7 @@
     },
     "/media/info": {
       "get": {
-        "description": "用 ffprobe 探测媒体文件，返回时长、码率、视频/音频/字幕轨道，以及浏览器能否直接播放（direct_play）。\ntranscode_codecs 列出服务器可以转码输出的视频编码（只有 h265，为空表示该服务器不能转码）。",
+        "description": "用 ffprobe 探测媒体文件，返回时长、码率、视频/音频/字幕轨道，以及浏览器能否直接播放（direct_play）。\ntranscode_codecs 列出服务器可以转码输出的视频编码（只有 h265，为空表示该服务器不能转码）。\ncdn_cache 是该文件在 CDN 各边缘节点的缓存状态，取自 Cloudflare 响应的 cf-cache-status 与 Age\n响应头（HEAD 探测，不会让缓存变热）；未配置 CDN 或不是视频时 enabled 为 false。",
         "parameters": [
           {
             "description": "媒体文件的虚拟路径",
@@ -3735,7 +3797,7 @@
                 }
               }
             },
-            "description": "探测到的媒体信息（含视频/音频/字幕轨道）与可用转码编码"
+            "description": "探测到的媒体信息（含视频/音频/字幕轨道）、可用转码编码与 CDN 缓存状态"
           },
           "401": {
             "content": {

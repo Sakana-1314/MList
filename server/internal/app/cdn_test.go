@@ -1,10 +1,14 @@
 package app
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Sakana-1314/MList/server/internal/config"
@@ -178,4 +182,73 @@ func TestSignedHLS(t *testing.T) {
 	if cc := rec.Header().Get("Cache-Control"); strings.Contains(cc, "public") {
 		t.Fatalf("authenticated playlist is publicly cacheable: %q", cc)
 	}
+}
+
+// TestMediaInfoCDNCache covers the cache status shown next to a video's
+// details: HEAD requests report every edge's cf-cache-status/Age and must not
+// warm the object themselves.
+func TestMediaInfoCDNCache(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg/ffprobe not installed")
+	}
+	var gets int32
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			atomic.AddInt32(&gets, 1)
+		}
+		w.Header().Set("cf-cache-status", "MISS")
+		w.Header().Set("cf-ray", "abc123-AMS")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer edge.Close()
+	doh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"Status":0,"Answer":[{"name":"x","type":1,"TTL":60,"data":"127.0.0.1"}]}`)
+	}))
+	defer doh.Close()
+
+	e := newEnv(t, func(c *config.Config) {
+		c.CDN.Domain = edge.URL
+		c.CDN.DoH = doh.URL
+	})
+	alice := e.alice()
+	clip := filepath.Join(e.rw, "clip.mp4")
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=2:size=160x120:rate=25",
+		"-pix_fmt", "yuv420p", clip).CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg: %v %s", err, out)
+	}
+	rec := e.do("GET", "/api/v1/media/info?path="+q("/可写/clip.mp4"), alice, nil)
+	expect(t, rec, 200)
+	cc := decode[struct {
+		CDNCache struct {
+			Enabled bool   `json:"enabled"`
+			Domain  string `json:"domain"`
+			URL     string `json:"url"`
+			Cached  bool   `json:"cached"`
+			Nodes   []struct {
+				Address string `json:"address"`
+				Colo    string `json:"colo"`
+				Status  string `json:"status"`
+			} `json:"nodes"`
+		} `json:"cdn_cache"`
+	}](t, rec).CDNCache
+	if !cc.Enabled || cc.Domain != edge.URL || cc.Cached {
+		t.Fatalf("cdn_cache = %+v", cc)
+	}
+	// The fake DoH only knows a loopback address, which is not a usable edge
+	// address, so the probe falls back to the normal resolver ("direct").
+	if len(cc.Nodes) != 1 || cc.Nodes[0].Status != "MISS" || cc.Nodes[0].Colo != "AMS" {
+		t.Fatalf("cdn_cache nodes = %+v", cc.Nodes)
+	}
+	if !strings.Contains(cc.URL, "/api/v1/fs/raw?") || !strings.Contains(cc.URL, "path=%2F%E5%8F%AF%E5%86%99%2Fclip.mp4") {
+		t.Fatalf("cdn_cache url = %q", cc.URL)
+	}
+	// Reporting the cache state must never fetch the file: HEAD does not fill
+	// an edge cache.
+	if n := atomic.LoadInt32(&gets); n != 0 {
+		t.Fatalf("media info warmed the object: %d GETs", n)
+	}
+	// A non-video file has no cache status at all.
+	writeFile(t, filepath.Join(e.rw, "note.txt"), "text")
+	rec = e.do("GET", "/api/v1/media/info?path="+q("/可写/note.txt"), alice, nil)
+	expect(t, rec, 415)
 }
