@@ -21,6 +21,9 @@ import (
 // @Summary     列出目录
 // @Description 返回该目录下的文件与子目录；省略 path 时为虚拟根目录 /。
 // @Description 每个条目带预览图摘要 thumb 与签名 thumb_sig，可直接用于获取预览图接口。
+// @Description 图片带 width/height，视频带 duration 与分辨率。MP4/MOV/MKV 与常见图片
+// @Description 直接读取文件头，无需转码；其他容器改由后台探测，此时响应的 meta_pending
+// @Description 为 true，稍后重新请求列表即可拿到。
 // @Tags     文件
 // @Produce  json
 // @Param    path query string false "目录的虚拟路径，省略时为根目录 /" default(/)
@@ -37,7 +40,19 @@ func (a *API) fsList(c *gin.Context) {
 		return
 	}
 	a.signEntries(entries)
-	c.JSON(http.StatusOK, ListResponse{Path: vfs.CleanPath(p), Writable: writable, Entries: entries})
+	c.JSON(http.StatusOK, ListResponse{Path: vfs.CleanPath(p), Writable: writable, Entries: entries,
+		MetaPending: anyMetaPending(entries)})
+}
+
+// anyMetaPending reports whether some entry's duration/resolution is still
+// being probed in the background, so the client knows to refresh.
+func anyMetaPending(entries []vfs.Entry) bool {
+	for i := range entries {
+		if entries[i].MetaPending {
+			return true
+		}
+	}
+	return false
 }
 
 // @Summary     获取文件信息

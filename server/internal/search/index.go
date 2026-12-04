@@ -799,14 +799,18 @@ func (x *Indexer) Search(fsys *vfs.FS, within, query, kind string, limit int) Re
 
 	hits := *global
 	sort.Slice(hits, func(i, j int) bool { return better(hits[i], hits[j]) })
+	entries := make([]vfs.Entry, 0, len(hits))
+	reals := make([]string, 0, len(hits))
+	var metas []Result
 	for _, h := range hits {
 		it := &h.ri.items[h.idx]
 		vp := h.sc.virtualDir(h.ri.dirs[it.dir]) + it.name
 		pos := matchPositions(it, pats)
 		var digest string
 		size := it.size
+		real := ""
 		if !it.isDir {
-			real := filepath.Join(h.ri.root, h.ri.dirs[it.dir], it.name)
+			real = filepath.Join(h.ri.root, h.ri.dirs[it.dir], it.name)
 			digest = vfs.DigestFor(real, it.name, it.size, time.Unix(it.mtime, 0))
 		} else if n, ok := h.ri.dirSizeRLocked(h.ri.rel(it)); ok {
 			size = n
@@ -818,7 +822,16 @@ func (x *Indexer) Search(fsys *vfs.FS, within, query, kind string, limit int) Re
 			Mime: vfs.MimeOf(it.name, it.isDir), Kind: kinds[it.kind], Writable: h.sc.mount.Writable,
 			Thumb: digest,
 		}
-		resp.Results = append(resp.Results, Result{Entry: e, Score: h.score, Matches: pos})
+		entries = append(entries, e)
+		reals = append(reals, real)
+		metas = append(metas, Result{Score: h.score, Matches: pos})
+	}
+	// Search results never refresh on their own, so only cached metadata is
+	// used here; nothing is queued for probing.
+	vfs.FillMediaMeta(entries, reals, false)
+	for i := range entries {
+		metas[i].Entry = entries[i]
+		resp.Results = append(resp.Results, metas[i])
 	}
 	resp.TookMS = float64(time.Since(began).Microseconds()) / 1000
 	return resp

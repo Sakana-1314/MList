@@ -95,6 +95,8 @@ async function load(opts: { keepSelection?: boolean; silent?: boolean } = {}): P
     if (ctl.signal.aborted) return
     entries.value = r.entries
     dirWritable.value = r.writable
+    // 时长/分辨率仍在后台探测：稍后静默刷新一次（最多两轮），拿到后就不再刷新。
+    scheduleMetaRefresh(path, !!r.meta_pending)
     loadError.value = null
     loadedPath.value = path
     if (opts.keepSelection) {
@@ -132,6 +134,33 @@ watch(
 
 function navigate(path: string, query?: Record<string, string>): void {
   void router.push(filesRoute(path, query))
+}
+
+// ---------- 时长/分辨率补全 ----------
+// 大多数文件（MP4/MOV/MKV、常见图片）首次列表就带上了时长与分辨率；
+// 少数容器需要服务端用 ffprobe 探测，列表会返回 meta_pending，这里延迟刷新。
+const META_REFRESH_DELAYS = [1500, 4000]
+let metaTimer: ReturnType<typeof setTimeout> | undefined
+let metaRound = 0
+let metaPath = ''
+
+function scheduleMetaRefresh(path: string, pending: boolean): void {
+  if (metaPath !== path) {
+    metaPath = path
+    metaRound = 0
+  }
+  if (!pending || metaRound >= META_REFRESH_DELAYS.length) {
+    if (metaTimer) clearTimeout(metaTimer)
+    metaTimer = undefined
+    return
+  }
+  const delay = META_REFRESH_DELAYS[metaRound]
+  metaRound++
+  if (metaTimer) clearTimeout(metaTimer)
+  metaTimer = setTimeout(() => {
+    metaTimer = undefined
+    if (currentPath.value === path && !loading.value) void load({ keepSelection: true, silent: true })
+  }, delay)
 }
 
 // 上传完成后刷新当前目录（防抖）
@@ -654,6 +683,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   controller?.abort()
   if (reloadTimer) clearTimeout(reloadTimer)
+  if (metaTimer) clearTimeout(metaTimer)
 })
 
 function onPreviewSaved(saved: Entry): void {

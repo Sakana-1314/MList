@@ -17,7 +17,12 @@ function normBatch(r: BatchResult | undefined): BatchResult {
 export const fsApi = {
   async list(path: string, opts?: RequestOptions): Promise<ListResponse> {
     const r = await http.get<ListResponse>('/fs/list', { ...opts, query: { path } })
-    return { path: r.path ?? path, writable: !!r.writable, entries: arr(r.entries).map(normEntry) }
+    return {
+      path: r.path ?? path,
+      writable: !!r.writable,
+      entries: arr(r.entries).map(normEntry),
+      meta_pending: !!r.meta_pending,
+    }
   },
   async stat(path: string, opts?: RequestOptions): Promise<Entry> {
     return normEntry(await http.get<Entry>('/fs/stat', { ...opts, query: { path } }))

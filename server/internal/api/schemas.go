@@ -24,6 +24,9 @@ type ListResponse struct {
 	Path     string      `json:"path" extensions:"x-apifox-mock=/"`        // 规范化后的目录虚拟路径
 	Writable bool        `json:"writable" extensions:"x-apifox-mock=true"` // 当前目录是否可写
 	Entries  []vfs.Entry `json:"entries"`                                  // 目录下的文件与子目录
+	// MetaPending 为 true 表示有文件的时长/分辨率仍在后台探测（MP4/MKV/图片
+	// 在本次响应中已同步给出，其他容器走 ffprobe），稍后重新请求列表即可拿到。
+	MetaPending bool `json:"meta_pending,omitempty"` // 是否有条目仍在补充时长/分辨率
 }
 
 // TextResponse 文本文件内容。

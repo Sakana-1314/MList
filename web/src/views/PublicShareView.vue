@@ -10,7 +10,7 @@ import AppLogo from '@/components/common/AppLogo.vue'
 import FileThumb from '@/components/files/FileThumb.vue'
 import { sortEntries } from '@/components/files/sort'
 import { useIsMobile } from '@/composables/useIsMobile'
-import { formatDate, formatEntrySize, formatRelative } from '@/utils/format'
+import { formatDate, formatEntrySize, formatMediaMeta, formatRelative } from '@/utils/format'
 import { normalizePath, splitPath } from '@/utils/path'
 
 const route = useRoute()
@@ -114,7 +114,10 @@ function download(e: Entry): void {
                 <file-thumb :entry="e" :size="128" :icon-size="28" class="thumb" />
                 <div class="info">
                   <div class="name" :title="e.name">{{ e.name }}</div>
-                  <div class="sub">{{ formatEntrySize(e) }} · {{ isMobile ? formatRelative(e.mod_time) : formatDate(e.mod_time) }}</div>
+                  <div class="sub">
+                    {{ formatEntrySize(e) }}<template v-if="formatMediaMeta(e)"> · {{ formatMediaMeta(e) }}</template>
+                    · {{ isMobile ? formatRelative(e.mod_time) : formatDate(e.mod_time) }}
+                  </div>
                 </div>
                 <n-tooltip v-if="!e.is_dir">
                   <template #trigger>

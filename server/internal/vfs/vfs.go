@@ -63,6 +63,35 @@ func dirSizeOf(real string) int64 {
 	return -1
 }
 
+// mediaMetaFill is wired by the app to the media service. See FillMediaMeta.
+var mediaMetaFill func(entries []Entry, reals []string, probe bool)
+
+// SetMediaMetaFill installs the duration/resolution filler. Without it,
+// listings simply carry no media metadata.
+func SetMediaMetaFill(fn func(entries []Entry, reals []string, probe bool)) { mediaMetaFill = fn }
+
+// FillMediaMeta fills Duration/Width/Height on a batch of entries built from
+// the same directory. entries[i] was built from reals[i], so the cached-metadata
+// lookup can be one query instead of one per file. It is a no-op when no filler
+// is installed, so callers never have to check.
+//
+// The filler must stay cheap: a cache lookup plus, at most, reading a file
+// header. Anything expensive (ffprobe) is queued by the implementation and
+// reported through Entry.MetaPending for the client to refresh later. When
+// probe is false the caller will never refresh, so nothing may be queued.
+func FillMediaMeta(entries []Entry, reals []string, probe bool) {
+	if mediaMetaFill != nil && len(entries) > 0 {
+		mediaMetaFill(entries, reals, probe)
+	}
+}
+
+// MetaRelevant reports whether a file kind carries a duration or a resolution.
+// Audio is left out on purpose: nothing displays it, and probing a music folder
+// would queue one ffprobe per track.
+func MetaRelevant(kind string) bool {
+	return kind == KindVideo || kind == KindImage
+}
+
 // Notifier is told about local paths changed through the VFS (e.g. the search index).
 type Notifier interface {
 	Changed(realPath string)
@@ -78,10 +107,20 @@ type Root struct {
 }
 
 type FS struct {
-	roots    []*Root
-	byName   map[string]*Root
-	readOnly bool
-	notify   Notifier
+	roots     []*Root
+	byName    map[string]*Root
+	readOnly  bool
+	notify    Notifier
+	mediaMeta bool
+}
+
+// WithMediaMeta makes listings and stats include duration/resolution. It is
+// opt-in because reading media headers costs a fraction of a millisecond per
+// file: the web UI wants it, while WebDAV and S3 listings (often large and
+// machine-driven) do not.
+func (f *FS) WithMediaMeta() *FS {
+	f.mediaMeta = true
+	return f
 }
 
 // New builds the filesystem for a set of mounts. readOnly forces every mount read-only
@@ -282,6 +321,13 @@ type Entry struct {
 	Thumb string `json:"thumb"`
 	// ThumbSig 是服务端对 Thumb 的签名，供 /media/thumb 校验。
 	ThumbSig string `json:"thumb_sig"`
+	// Duration 是媒体文件的时长（秒）；非音视频文件或未知时为 0。
+	Duration float64 `json:"duration,omitempty"`
+	// Width / Height 是图片的像素尺寸，或视频首条视频轨的分辨率；未知时为 0。
+	Width  int `json:"width,omitempty"`
+	Height int `json:"height,omitempty"`
+	// MetaPending 为 true 表示时长/分辨率正在后台探测，稍后重新请求列表即可拿到。
+	MetaPending bool `json:"meta_pending,omitempty"`
 	// CDNURL 是视频文件在 CDN 域名上的固定签名直链（未配置 CDN 或非视频时为空）。
 	// 签名不过期，可长期缓存；文件内容变化时 URL 会随之改变。
 	CDNURL string `json:"cdn_url,omitempty"`
@@ -297,6 +343,8 @@ func NewEntry(vpath, real string, fi fs.FileInfo, writable bool) Entry {
 	if !isDir {
 		e.Size = fi.Size()
 		e.Thumb = thumbDigest(real, fi, name)
+		// Duration/resolution is filled per directory after the loop, so the
+		// cached-metadata lookup can be batched.
 	} else {
 		e.Size = dirSizeOf(real)
 	}
@@ -353,11 +401,23 @@ func (f *FS) Stat(vpath string) (*Entry, error) {
 		return &e, nil
 	}
 	e := NewEntry(l.VPath, l.Real, fi, l.Root.Writable)
-	return &e, nil
+	if !f.mediaMeta {
+		return &e, nil
+	}
+	one := []Entry{e}
+	FillMediaMeta(one, []string{l.Real}, true)
+	return &one[0], nil
 }
 
 // List returns the entries of a directory and whether it is writable.
 func (f *FS) List(vpath string) ([]Entry, bool, error) {
+	return f.list(vpath, f.mediaMeta)
+}
+
+// list builds a directory listing. withMeta says whether duration/resolution
+// should be filled in at all (WebDAV and S3 listings skip it: nobody displays
+// it there, and the per-file header reads add up on large directories).
+func (f *FS) list(vpath string, withMeta bool) ([]Entry, bool, error) {
 	l, err := f.Locate(vpath)
 	if err != nil {
 		return nil, false, err
@@ -374,6 +434,7 @@ func (f *FS) List(vpath string) ([]Entry, bool, error) {
 		return nil, false, mapErr(err)
 	}
 	out := make([]Entry, 0, len(des))
+	reals := make([]string, 0, len(des))
 	for _, de := range des {
 		name := de.Name()
 		if strings.HasPrefix(name, TempPrefix) {
@@ -393,7 +454,12 @@ func (f *FS) List(vpath string) ([]Entry, bool, error) {
 				continue
 			}
 		}
-		out = append(out, NewEntry(path.Join(l.VPath, name), filepath.Join(l.Real, name), fi, l.Root.Writable))
+		real := filepath.Join(l.Real, name)
+		out = append(out, NewEntry(path.Join(l.VPath, name), real, fi, l.Root.Writable))
+		reals = append(reals, real)
+	}
+	if withMeta {
+		FillMediaMeta(out, reals, true)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].IsDir != out[j].IsDir {

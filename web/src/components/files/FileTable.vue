@@ -4,7 +4,7 @@ import { NButton, NDataTable, NIcon, NTag, useThemeVars, type DataTableColumns, 
 import { EllipsisHorizontal } from '@vicons/ionicons5'
 import type { Entry } from '@/api/types'
 import FileThumb from './FileThumb.vue'
-import { formatDate, formatEntrySize, formatRelative } from '@/utils/format'
+import { formatDate, formatEntrySize, formatMediaMeta, formatRelative } from '@/utils/format'
 import type { SortKey, SortState } from './sort'
 
 /** 列表行里预览图的边长（px）。用最小档 128 的预览图，节省流量。 */
@@ -39,6 +39,10 @@ const emit = defineEmits<{
   select: [entry: Entry, ev: MouseEvent]
   contextmenu: [entry: Entry, ev: MouseEvent]
 }>()
+
+function mediaMetaOf(row: Entry): string {
+  return formatMediaMeta(row)
+}
 
 function sortOrderOf(key: SortKey) {
   return props.sort.key === key ? props.sort.order : false
@@ -75,11 +79,7 @@ const columns = computed<DataTableColumns<Entry>>(() => {
               row.name,
             ),
             props.compact
-              ? h(
-                  'div',
-                  { class: 'name-sub' },
-                  `${formatEntrySize(row)} · ${formatRelative(row.mod_time)}`,
-                )
+              ? h('div', { class: 'name-sub' }, [formatEntrySize(row), mediaMetaOf(row)].filter(Boolean).join(' · '))
               : null,
           ]),
           props.isRoot && !row.writable
@@ -98,6 +98,13 @@ const columns = computed<DataTableColumns<Entry>>(() => {
         sortOrder: sortOrderOf('size'),
         align: 'right',
         render: (row) => h('span', { class: 'muted' }, formatEntrySize(row)),
+      },
+      {
+        // 视频显示时长，图片显示分辨率；其他类型留空。
+        title: '时长/分辨率',
+        key: 'media',
+        width: 110,
+        render: (row) => h('span', { class: 'muted' }, formatMediaMeta(row)),
       },
       {
         title: '修改时间',

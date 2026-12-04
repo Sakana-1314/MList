@@ -63,7 +63,7 @@ func Open(dataDir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := db.AutoMigrate(&User{}, &Bucket{}, &Grant{}, &AccessToken{}, &S3Key{}, &Share{}); err != nil {
+	if err := db.AutoMigrate(&User{}, &Bucket{}, &Grant{}, &AccessToken{}, &S3Key{}, &Share{}, &MediaMeta{}); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	s := &Store{db: db}

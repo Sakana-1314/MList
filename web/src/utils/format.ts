@@ -51,6 +51,18 @@ export function formatDuration(seconds: number | null | undefined): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`
 }
 
+/** 视频显示时长，图片显示分辨率；其他类型或未知时为空串。 */
+export function formatMediaMeta(e: {
+  kind: string
+  duration?: number
+  width?: number
+  height?: number
+}): string {
+  if (e.kind === 'video') return e.duration ? formatDuration(e.duration) : ''
+  if (e.kind === 'image') return e.width && e.height ? `${e.width}×${e.height}` : ''
+  return ''
+}
+
 export function formatBitrate(bps: number | null | undefined): string {
   if (!bps) return '-'
   if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(1)} Mbps`
