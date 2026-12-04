@@ -323,8 +323,9 @@ type Entry struct {
 	ThumbSig string `json:"thumb_sig"`
 	// Duration 是媒体文件的时长（秒）；非音视频文件或未知时为 0。
 	Duration float64 `json:"duration,omitempty"`
-	// Width / Height 是图片的像素尺寸，或视频首条视频轨的分辨率；未知时为 0。
-	Width  int `json:"width,omitempty"`
+	// Width 是图片的像素宽度，或视频首条视频轨的宽度；未知时为 0。
+	Width int `json:"width,omitempty"`
+	// Height 是图片的像素高度，或视频首条视频轨的高度；未知时为 0。
 	Height int `json:"height,omitempty"`
 	// MetaPending 为 true 表示时长/分辨率正在后台探测，稍后重新请求列表即可拿到。
 	MetaPending bool `json:"meta_pending,omitempty"`

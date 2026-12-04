@@ -542,6 +542,7 @@
             "type": "number"
           },
           "height": {
+            "description": "Height 是图片的像素高度，或视频首条视频轨的高度；未知时为 0。",
             "type": "integer"
           },
           "is_dir": {
@@ -595,7 +596,7 @@
             "type": "string"
           },
           "width": {
-            "description": "Width / Height 是图片的像素尺寸，或视频首条视频轨的分辨率；未知时为 0。",
+            "description": "Width 是图片的像素宽度，或视频首条视频轨的宽度；未知时为 0。",
             "type": "integer"
           },
           "writable": {
@@ -1065,6 +1066,7 @@
             "type": "number"
           },
           "height": {
+            "description": "Height 是图片的像素高度，或视频首条视频轨的高度；未知时为 0。",
             "type": "integer"
           },
           "is_dir": {
@@ -1130,7 +1132,7 @@
             "type": "string"
           },
           "width": {
-            "description": "Width / Height 是图片的像素尺寸，或视频首条视频轨的分辨率；未知时为 0。",
+            "description": "Width 是图片的像素宽度，或视频首条视频轨的宽度；未知时为 0。",
             "type": "integer"
           },
           "writable": {

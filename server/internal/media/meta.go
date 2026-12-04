@@ -59,8 +59,19 @@ type metaJob struct {
 	kind   string
 }
 
-// SetMetaPersistence wires the durable cache. Call before serving.
-func (s *Service) SetMetaPersistence(p MetaPersistence) { s.metaPersistence = p }
+// SetMetaPersistence wires the durable cache. Call before serving; workers
+// started in New read it through the mutex so this can also be set later.
+func (s *Service) SetMetaPersistence(p MetaPersistence) {
+	s.metaMu.Lock()
+	s.metaPersistence = p
+	s.metaMu.Unlock()
+}
+
+func (s *Service) metaStore() MetaPersistence {
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	return s.metaPersistence
+}
 
 // FillListingMeta implements vfs.MediaMetaFill: it fills Duration/Width/Height
 // on entries of one directory, doing at most a cache lookup and a header read
@@ -93,8 +104,8 @@ func (s *Service) FillListingMeta(entries []vfs.Entry, reals []string, probe boo
 			needDB = append(needDB, d)
 		}
 	}
-	if s.metaPersistence != nil && len(needDB) > 0 {
-		if rows, err := s.metaPersistence.LoadMediaMeta(needDB); err == nil {
+	if store := s.metaStore(); store != nil && len(needDB) > 0 {
+		if rows, err := store.LoadMediaMeta(needDB); err == nil {
 			for k, r := range rows {
 				s.metaMemoPut(k, r)
 			}
@@ -236,7 +247,7 @@ func (s *Service) probeMetaJob(j metaJob) {
 // saveMeta queues rows for the writer; a full queue drops them (the next
 // listing recomputes and queues them again).
 func (s *Service) saveMeta(rows []MetaRecord) {
-	if s.metaPersistence == nil {
+	if s.metaStore() == nil {
 		return
 	}
 	select {
@@ -254,8 +265,10 @@ func (s *Service) metaSaver() {
 		if len(buf) == 0 {
 			return
 		}
-		if err := s.metaPersistence.SaveMediaMeta(buf); err != nil {
-			slog.Warn("media meta: save failed", "rows", len(buf), "err", err)
+		if store := s.metaStore(); store != nil {
+			if err := store.SaveMediaMeta(buf); err != nil {
+				slog.Warn("media meta: save failed", "rows", len(buf), "err", err)
+			}
 		}
 		buf = nil
 	}
@@ -295,7 +308,11 @@ func (s *Service) metaPruner() {
 		case <-s.metaStop:
 			return
 		case <-ticker.C:
-			n, err := s.metaPersistence.PruneMediaMeta(time.Now().AddDate(0, 0, -180))
+			store := s.metaStore()
+			if store == nil {
+				continue
+			}
+			n, err := store.PruneMediaMeta(time.Now().AddDate(0, 0, -180))
 			if err != nil {
 				slog.Warn("media meta: prune failed", "err", err)
 			} else if n > 0 {
@@ -319,10 +336,10 @@ func (s *Service) startMetaWorkers() {
 	}
 	s.metaWg.Add(1)
 	go s.metaSaver()
-	if s.metaPersistence != nil {
-		s.metaWg.Add(1)
-		go s.metaPruner()
-	}
+	// The pruner runs even without a store: it simply skips ticks until one is
+	// wired, which happens after New so the store cannot gate the start.
+	s.metaWg.Add(1)
+	go s.metaPruner()
 }
 
 func (s *Service) stopMeta() {
