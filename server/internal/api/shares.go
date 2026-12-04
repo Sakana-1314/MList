@@ -353,7 +353,8 @@ func (a *API) publicShareList(c *gin.Context) {
 		}
 	}
 	a.signEntriesThumb(entries)
-	c.JSON(http.StatusOK, ListResponse{Path: rel, Writable: false, Entries: entries})
+	c.JSON(http.StatusOK, ListResponse{Path: rel, Writable: false, Entries: entries,
+		MetaPending: anyMetaPending(entries)})
 }
 
 // @Summary     读取分享中的文件

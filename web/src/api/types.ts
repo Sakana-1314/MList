@@ -21,12 +21,22 @@ export interface Entry {
   thumb_sig: string
   /** 视频在 CDN 上的固定签名直链；未配置 CDN 时为空。签名不过期，可长期缓存。 */
   cdn_url?: string
+  /** 媒体时长（秒）；非音视频或尚未取到时为 0 */
+  duration?: number
+  /** 图片像素宽度，或视频首条视频轨宽度；未知时为 0 */
+  width?: number
+  /** 图片像素高度，或视频首条视频轨高度；未知时为 0 */
+  height?: number
+  /** 时长/分辨率仍在后台探测，稍后重新请求列表即可拿到 */
+  meta_pending?: boolean
 }
 
 export interface ListResponse {
   path: string
   writable: boolean
   entries: Entry[]
+  /** 有条目仍在后台补充时长/分辨率（MP4/MKV/图片会同步给出） */
+  meta_pending?: boolean
 }
 
 export interface TextResponse {

@@ -76,6 +76,10 @@ func New(cfg *config.Config, version string) (*App, error) {
 	// Directory listings and search results carry a content digest instead of a
 	// path, so previews never have to expose where a file lives.
 	vfs.Fingerprint = a.media.Fingerprint
+	// Listings show duration/resolution; the media service keeps them in memory
+	// and in SQLite (keyed by content digest, so a rename keeps them).
+	a.media.SetMetaPersistence(metaPersistence{st: st})
+	vfs.SetMediaMetaFill(a.media.FillListingMeta)
 	if !a.media.HasFFmpeg() {
 		slog.Warn("ffmpeg/ffprobe not found: video thumbnails and transcoding are disabled")
 	}
@@ -107,6 +111,41 @@ func New(cfg *config.Config, version string) (*App, error) {
 
 func (a *App) newFS(p *auth.Principal) *vfs.FS {
 	return vfs.New(p.User.Mounts, p.ReadOnly, a.search)
+}
+
+// newUIFS is the filesystem used by the web UI and the REST API: unlike the
+// protocol servers it includes duration/resolution in listings.
+func (a *App) newUIFS(p *auth.Principal) *vfs.FS {
+	return a.newFS(p).WithMediaMeta()
+}
+
+// metaPersistence adapts the SQLite store to media.MetaPersistence. The two
+// packages cannot refer to each other's row types (store must not depend on
+// media), so the conversion lives here.
+type metaPersistence struct{ st *store.Store }
+
+func (m metaPersistence) LoadMediaMeta(digests []string) (map[string]media.MetaRecord, error) {
+	rows, err := m.st.LoadMediaMeta(digests)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]media.MetaRecord, len(rows))
+	for k, r := range rows {
+		out[k] = media.MetaRecord{Digest: r.Digest, Duration: r.Duration, Width: r.Width, Height: r.Height, Failed: r.Failed}
+	}
+	return out, nil
+}
+
+func (m metaPersistence) SaveMediaMeta(rows []media.MetaRecord) error {
+	out := make([]store.MediaMeta, len(rows))
+	for i, r := range rows {
+		out[i] = store.MediaMeta{Digest: r.Digest, Duration: r.Duration, Width: r.Width, Height: r.Height, Failed: r.Failed}
+	}
+	return m.st.SaveMediaMeta(out)
+}
+
+func (m metaPersistence) PruneMediaMeta(before time.Time) (int64, error) {
+	return m.st.PruneMediaMeta(before)
 }
 
 // syncBuckets reconciles the directories of every bucket that has backups.
@@ -207,7 +246,7 @@ func (a *App) buildHandler() http.Handler {
 	r.Use(gin.Recovery(), requestLogger())
 	api.Register(r, api.Deps{
 		Config: a.cfg, Store: a.store, Auth: a.auth, Media: a.media, Cache: a.cache, Search: a.search,
-		CDN: a.cdn, NewFS: a.newFS, Services: a, Version: a.version,
+		CDN: a.cdn, NewFS: a.newUIFS, Services: a, Version: a.version,
 	})
 	ui := webui.Handler()
 	r.NoRoute(func(c *gin.Context) {

@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NCheckbox, NTag, useThemeVars } from 'naive-ui'
 import type { Entry } from '@/api/types'
 import FileThumb from './FileThumb.vue'
-import { formatEntrySize, formatRelative } from '@/utils/format'
+import { formatEntrySize, formatMediaMeta, formatRelative } from '@/utils/format'
 
 const props = defineProps<{
   entries: Entry[]
@@ -55,6 +55,10 @@ function toggle(e: Entry, checked: boolean): void {
   emit('update:selected', Array.from(set))
 }
 
+function mediaMeta(e: Entry): string {
+  return formatMediaMeta(e)
+}
+
 function onClick(e: Entry, ev: MouseEvent): void {
   // Ctrl/Cmd+点击：浏览器新标签页打开；Shift+点击：范围选择
   if (ev.ctrlKey || ev.metaKey) {
@@ -103,7 +107,10 @@ function onClick(e: Entry, ev: MouseEvent): void {
         </div>
         <div class="meta">
           <div class="name">{{ e.name }}</div>
-          <div class="sub">{{ e.is_dir && e.size < 0 ? formatRelative(e.mod_time) : formatEntrySize(e) }}</div>
+          <div class="sub">
+            {{ e.is_dir && e.size < 0 ? formatRelative(e.mod_time) : formatEntrySize(e) }}
+            <template v-if="mediaMeta(e)"> · {{ mediaMeta(e) }}</template>
+          </div>
         </div>
       </div>
     </div>

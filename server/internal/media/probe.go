@@ -37,6 +37,17 @@ type Service struct {
 
 	fpMemo *fingerprintMemo
 
+	// Listing metadata (duration/resolution). See meta.go.
+	metaPersistence MetaPersistence
+	metaMu          sync.Mutex
+	metaMemo        map[string]MetaRecord
+	metaMemoOrder   []string
+	metaQueued      map[string]bool
+	metaQueue       chan metaJob
+	metaSaveCh      chan []MetaRecord
+	metaStop        chan struct{}
+	metaWg          sync.WaitGroup
+
 	hls *hlsManager
 	// hlsIdx persists the metadata of transcode sessions so their cached
 	// output stays reachable (and CDN-warmable) across restarts.
@@ -48,7 +59,10 @@ type Service struct {
 
 func New(ffmpegBin, ffprobeBin string, c *cache.Manager, ts config.TranscodeSettings) *Service {
 	s := &Service{cache: c, transcode: ts, thumbSem: make(chan struct{}, 4),
-		probeCache: map[string]*MediaInfo{}, fpMemo: newFingerprintMemo()}
+		probeCache: map[string]*MediaInfo{}, fpMemo: newFingerprintMemo(),
+		metaMemo: map[string]MetaRecord{}, metaQueued: map[string]bool{},
+		metaQueue: make(chan metaJob, metaProbeQueue), metaSaveCh: make(chan []MetaRecord, 64),
+		metaStop: make(chan struct{})}
 	if p, err := exec.LookPath(ffmpegBin); err == nil {
 		s.ffmpeg = p
 	}
@@ -58,6 +72,7 @@ func New(ffmpegBin, ffprobeBin string, c *cache.Manager, ts config.TranscodeSett
 	s.hasFFmpeg = s.ffmpeg != "" && s.ffprobe != ""
 	s.hlsIdx = newHLSIndex(s.hlsWarmIndexPath())
 	s.hls = newHLSManager(s)
+	s.startMetaWorkers()
 	c.IsActive = s.hls.isActive
 	c.OnEvict = s.hls.forget
 	return s
@@ -65,8 +80,11 @@ func New(ffmpegBin, ffprobeBin string, c *cache.Manager, ts config.TranscodeSett
 
 func (s *Service) HasFFmpeg() bool { return s.hasFFmpeg }
 
-// Close stops all running transcoders.
-func (s *Service) Close() { s.hls.closeAll() }
+// Close stops all running transcoders and the metadata workers.
+func (s *Service) Close() {
+	s.hls.closeAll()
+	s.stopMeta()
+}
 
 // VideoStream 是视频轨道信息。
 // @Description 视频轨道信息

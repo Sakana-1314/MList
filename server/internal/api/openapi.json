@@ -537,6 +537,14 @@
             "description": "CDNURL 是视频文件在 CDN 域名上的固定签名直链（未配置 CDN 或非视频时为空）。\n签名不过期，可长期缓存；文件内容变化时 URL 会随之改变。",
             "type": "string"
           },
+          "duration": {
+            "description": "Duration 是媒体文件的时长（秒）；非音视频文件或未知时为 0。",
+            "type": "number"
+          },
+          "height": {
+            "description": "Height 是图片的像素高度，或视频首条视频轨的高度；未知时为 0。",
+            "type": "integer"
+          },
           "is_dir": {
             "description": "是否为目录",
             "type": "boolean"
@@ -554,6 +562,10 @@
               "other"
             ],
             "type": "string"
+          },
+          "meta_pending": {
+            "description": "MetaPending 为 true 表示时长/分辨率正在后台探测，稍后重新请求列表即可拿到。",
+            "type": "boolean"
           },
           "mime": {
             "description": "由扩展名推断的 MIME 类型",
@@ -582,6 +594,10 @@
           "thumb_sig": {
             "description": "ThumbSig 是服务端对 Thumb 的签名，供 /media/thumb 校验。",
             "type": "string"
+          },
+          "width": {
+            "description": "Width 是图片的像素宽度，或视频首条视频轨的宽度；未知时为 0。",
+            "type": "integer"
           },
           "writable": {
             "description": "是否可写（目录权限与令牌范围共同决定）",
@@ -745,6 +761,10 @@
             },
             "type": "array",
             "uniqueItems": false
+          },
+          "meta_pending": {
+            "description": "MetaPending 为 true 表示有文件的时长/分辨率仍在后台探测（MP4/MKV/图片\n在本次响应中已同步给出，其他容器走 ffprobe），稍后重新请求列表即可拿到。",
+            "type": "boolean"
           },
           "path": {
             "description": "规范化后的目录虚拟路径",
@@ -1103,6 +1123,14 @@
             "description": "CDNURL 是视频文件在 CDN 域名上的固定签名直链（未配置 CDN 或非视频时为空）。\n签名不过期，可长期缓存；文件内容变化时 URL 会随之改变。",
             "type": "string"
           },
+          "duration": {
+            "description": "Duration 是媒体文件的时长（秒）；非音视频文件或未知时为 0。",
+            "type": "number"
+          },
+          "height": {
+            "description": "Height 是图片的像素高度，或视频首条视频轨的高度；未知时为 0。",
+            "type": "integer"
+          },
           "is_dir": {
             "description": "是否为目录",
             "type": "boolean"
@@ -1128,6 +1156,10 @@
             },
             "type": "array",
             "uniqueItems": false
+          },
+          "meta_pending": {
+            "description": "MetaPending 为 true 表示时长/分辨率正在后台探测，稍后重新请求列表即可拿到。",
+            "type": "boolean"
           },
           "mime": {
             "description": "由扩展名推断的 MIME 类型",
@@ -1160,6 +1192,10 @@
           "thumb_sig": {
             "description": "ThumbSig 是服务端对 Thumb 的签名，供 /media/thumb 校验。",
             "type": "string"
+          },
+          "width": {
+            "description": "Width 是图片的像素宽度，或视频首条视频轨的宽度；未知时为 0。",
+            "type": "integer"
           },
           "writable": {
             "description": "是否可写（目录权限与令牌范围共同决定）",
@@ -3004,7 +3040,7 @@
     },
     "/fs/list": {
       "get": {
-        "description": "返回该目录下的文件与子目录；省略 path 时为虚拟根目录 /。\n每个条目带预览图摘要 thumb 与签名 thumb_sig，可直接用于获取预览图接口。",
+        "description": "返回该目录下的文件与子目录；省略 path 时为虚拟根目录 /。\n每个条目带预览图摘要 thumb 与签名 thumb_sig，可直接用于获取预览图接口。\n图片带 width/height，视频带 duration 与分辨率。MP4/MOV/MKV 与常见图片\n直接读取文件头，无需转码；其他容器改由后台探测，此时响应的 meta_pending\n为 true，稍后重新请求列表即可拿到。",
         "parameters": [
           {
             "description": "目录的虚拟路径，省略时为根目录 /",
