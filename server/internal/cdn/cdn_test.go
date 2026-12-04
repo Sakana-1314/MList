@@ -47,6 +47,7 @@ type fakeEdge struct {
 	lastPath  string
 	lastQuery string
 	colo      string
+	age       int
 }
 
 func (f *fakeEdge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +67,9 @@ func (f *fakeEdge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case f.cached[key]:
 		w.Header().Set("cf-cache-status", "HIT")
 		w.Header().Set("cf-ray", "abc123"+f.colo)
+		if f.age > 0 {
+			w.Header().Set("Age", fmt.Sprint(f.age))
+		}
 		w.WriteHeader(http.StatusOK)
 		if r.Method == http.MethodGet {
 			fmt.Fprint(w, "video-bytes")
@@ -132,6 +136,66 @@ func TestWarmFileStoresAndVerifies(t *testing.T) {
 	svc.warmFile(context.Background(), target, nil)
 	if after := atomic.LoadInt32(&edge.getCalls); after != before {
 		t.Fatalf("cached file downloaded again: %d -> %d", before, after)
+	}
+}
+
+// TestFileCacheStatus covers the per-file cache state shown by the UI: HEAD
+// reports the state of every edge without warming anything.
+func TestFileCacheStatus(t *testing.T) {
+	svc, edge, _ := newWarmTest(t)
+	vp, name := "/bucket/movie.mkv", "movie.mkv"
+	size, mtime := int64(len("video-bytes")), time.Unix(1700000000, 0)
+
+	// Nothing was fetched yet: every node reports a miss.
+	st := svc.FileCacheStatus(context.Background(), vp, name, size, mtime)
+	if !st.Enabled || st.Cached || len(st.Nodes) != 1 {
+		t.Fatalf("status before warming = %+v", st)
+	}
+	if st.Nodes[0].Status != "MISS" {
+		t.Fatalf("node status = %q", st.Nodes[0].Status)
+	}
+	if n := atomic.LoadInt32(&edge.getCalls); n != 0 {
+		t.Fatalf("cache status warmed the object: %d GETs", n)
+	}
+
+	// After the warmer fetched it, the same probe reports a hit with its age.
+	svc.warmFile(context.Background(), fileTarget(t, svc, name, "video-bytes"), nil)
+	edge.mu.Lock()
+	edge.age = 42
+	edge.mu.Unlock()
+	st = svc.FileCacheStatus(context.Background(), vp, name, size, mtime)
+	if !st.Cached || len(st.Nodes) != 1 {
+		t.Fatalf("status after warming = %+v", st)
+	}
+	n := st.Nodes[0]
+	if n.Status != "HIT" || n.Colo != "AMS" || n.Age != 42 {
+		t.Fatalf("node = %+v", n)
+	}
+	if st.Domain == "" || st.URL == "" {
+		t.Fatalf("status lacks domain/url: %+v", st)
+	}
+}
+
+// A CDN that does not cache the file reports it instead of pretending it is
+// merely cold.
+func TestFileCacheStatusUncacheable(t *testing.T) {
+	svc, edge, _ := newWarmTest(t)
+	edge.dynamic = true
+	st := svc.FileCacheStatus(context.Background(), "/bucket/movie.mkv", "movie.mkv", 11, time.Unix(1700000000, 0))
+	if st.Cached || len(st.Nodes) != 1 || st.Nodes[0].Status != "DYNAMIC" {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+func TestFileCacheStatusDisabled(t *testing.T) {
+	svc, err := New(config.CDNSettings{}, nil, staticSigner{}, nil, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.Stop)
+	st := svc.FileCacheStatus(context.Background(), "/bucket/movie.mkv", "movie.mkv", 11, time.Unix(1700000000, 0))
+	if st.Enabled {
+		t.Fatalf("status = %+v", st)
 	}
 }
 

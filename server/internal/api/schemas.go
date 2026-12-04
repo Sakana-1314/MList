@@ -162,7 +162,8 @@ type TranscodeResponse struct {
 // @Description 媒体信息及服务器可用的转码编码
 type MediaInfoResponse struct {
 	media.MediaInfo
-	TranscodeCodecs []string `json:"transcode_codecs"` // 服务器可以转码输出的视频编码：目前只有 h265（需要 ffmpeg 支持 HEVC 编码）；为空表示不能转码
+	TranscodeCodecs []string            `json:"transcode_codecs"` // 服务器可以转码输出的视频编码：目前只有 h265（需要 ffmpeg 支持 HEVC 编码）；为空表示不能转码
+	CDNCache        cdn.FileCacheStatus `json:"cdn_cache"`        // 该文件在 CDN 各边缘节点的缓存状态
 }
 
 // CreateTokenRequest 创建访问令牌。

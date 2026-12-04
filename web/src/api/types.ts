@@ -238,6 +238,30 @@ export interface MediaInfo {
   subtitles: SubtitleStream[]
   /** 服务器可以转码输出的视频编码 */
   transcode_codecs: ('h264' | 'h265')[]
+  /** 该文件在 CDN 各边缘节点的缓存状态 */
+  cdn_cache?: CDNCache
+}
+
+/** 单个边缘节点上该文件的缓存状态（来自 Cloudflare 响应头） */
+export interface CDNCacheNode {
+  address: string
+  /** Cloudflare 机房代码，如 AMS */
+  colo?: string
+  /** cf-cache-status 原值：HIT / MISS / DYNAMIC / BYPASS … */
+  status?: string
+  /** 响应头 Age（秒），HIT 时为缓存已存在的时间 */
+  age?: number
+  error?: string
+}
+
+export interface CDNCache {
+  enabled: boolean
+  domain?: string
+  /** 探测所用的永久签名直链 */
+  url?: string
+  /** 所有节点都命中缓存 */
+  cached: boolean
+  nodes: CDNCacheNode[]
 }
 
 export type Quality = 'original' | '1080p' | '720p' | '480p'

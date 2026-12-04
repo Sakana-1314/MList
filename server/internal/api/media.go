@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"math"
 	"net/http"
 	"net/url"
@@ -8,9 +9,11 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Sakana-1314/MList/server/internal/cdn"
 	"github.com/Sakana-1314/MList/server/internal/media"
 	"github.com/Sakana-1314/MList/server/internal/vfs"
 )
@@ -73,10 +76,12 @@ func probeError(c *gin.Context, err error) error {
 // @Summary     获取媒体信息
 // @Description 用 ffprobe 探测媒体文件，返回时长、码率、视频/音频/字幕轨道，以及浏览器能否直接播放（direct_play）。
 // @Description transcode_codecs 列出服务器可以转码输出的视频编码（只有 h265，为空表示该服务器不能转码）。
+// @Description cdn_cache 是该文件在 CDN 各边缘节点的缓存状态，取自 Cloudflare 响应的 cf-cache-status 与 Age
+// @Description 响应头（HEAD 探测，不会让缓存变热）；未配置 CDN 或不是视频时 enabled 为 false。
 // @Tags     媒体
 // @Produce  json
 // @Param    path query string true "媒体文件的虚拟路径"
-// @Success  200 {object} MediaInfoResponse "探测到的媒体信息（含视频/音频/字幕轨道）与可用转码编码"
+// @Success  200 {object} MediaInfoResponse "探测到的媒体信息（含视频/音频/字幕轨道）、可用转码编码与 CDN 缓存状态"
 // @Failure  401 {object} ErrorResponse "未登录或会话已失效"
 // @Failure  404 {object} ErrorResponse "文件不存在"
 // @Security bearerAuth
@@ -102,7 +107,15 @@ func (a *API) mediaInfo(c *gin.Context) {
 			})
 		}
 	}
-	c.JSON(http.StatusOK, MediaInfoResponse{MediaInfo: out, TranscodeCodecs: a.Media.Codecs()})
+	// The CDN probe must never make the info call slow: bound it and report
+	// whatever the nodes answered in time.
+	var cache cdn.FileCacheStatus
+	if vfs.KindOf(vp, false) == vfs.KindVideo && a.CDN != nil {
+		pctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+		cache = a.CDN.FileCacheStatus(pctx, vp, fi.Name(), fi.Size(), fi.ModTime())
+		cancel()
+	}
+	c.JSON(http.StatusOK, MediaInfoResponse{MediaInfo: out, TranscodeCodecs: a.Media.Codecs(), CDNCache: cache})
 }
 
 // @Summary     创建转码会话
