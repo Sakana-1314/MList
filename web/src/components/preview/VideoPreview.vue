@@ -13,6 +13,7 @@ import { baseName } from '@/utils/path'
 import { formatBitrate, formatDuration } from '@/utils/format'
 import { sleep } from '@/utils/retry'
 import { prefetchVideo } from '@/utils/precache'
+import { forgetPosition, getResumeTime, savePosition } from '@/utils/playback'
 
 const props = defineProps<{ entry: Entry }>()
 const message = useMessage()
@@ -47,6 +48,9 @@ let started = false
 let userPicked = false
 /** 直连模式下因网络错误重试的次数 */
 let directRetries = 0
+/** 播放进度最多每 5 秒写一次 localStorage */
+const SAVE_INTERVAL = 5000
+let lastSavedAt = 0
 
 const IMAGE_SUBS = new Set(['hdmv_pgs_subtitle', 'pgssub', 'dvd_subtitle', 'dvdsub', 'dvb_subtitle', 'xsub'])
 
@@ -93,6 +97,12 @@ const hevcPlayable = browserPlaysHevc()
  * 画质下拉里的转码档会被禁用，只保留原画直连。
  */
 const transcodePlayable = hevcPlayable
+
+/** 记住的画质；浏览器不能解码转码产物时回落为原画直连 */
+function rememberedMode(): Mode {
+  const q = prefs.videoQuality
+  return q === 'direct' || transcodePlayable ? q : 'direct'
+}
 
 /** Cloudflare 响应头的 cf-cache-status 文案 */
 const CACHE_STATUS_TEXT: Record<string, string> = {
@@ -353,9 +363,38 @@ function currentTime(): number {
   return videoRef.value?.currentTime ?? 0
 }
 
+// ---------- 播放进度记忆 ----------
+/**
+ * 记下当前播放位置。切画质/卸载时元素会先被清空 src（currentTime 归零），
+ * 这种时刻直接跳过，免得把已有进度写没。
+ */
+function savePlayback(force = false): void {
+  const v = videoRef.value
+  if (!v || !v.currentSrc || v.readyState === 0) return
+  const now = Date.now()
+  if (!force && now - lastSavedAt < SAVE_INTERVAL) return
+  lastSavedAt = now
+  const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (info.value?.duration ?? 0)
+  savePosition(props.entry, v.currentTime, dur)
+}
+
+function onTimeUpdate(): void {
+  clearStallWatchdog()
+  savePlayback()
+}
+
+/** 播放结束：忘掉进度，下次从头播放 */
+function onEnded(): void {
+  forgetPosition(props.entry)
+  clearStallWatchdog()
+  status.value = ''
+}
+
 function onModeChange(v: Mode): void {
   userPicked = true
   mode.value = v
+  // 记住这次的选择，打开其它视频时沿用
+  prefs.videoQuality = v
   void apply(currentTime())
 }
 
@@ -528,6 +567,7 @@ async function onFullscreenChange(): Promise<void> {
 
 // 页面关闭时尽量停止转码会话
 function onPageHide(): void {
+  savePlayback(true)
   const id = session.value
   if (!id) return
   const t = getToken()
@@ -544,10 +584,15 @@ onMounted(() => {
   document.addEventListener('webkitfullscreenchange', onFullscreenChange)
   // 打开即预取开头，与播放并行：命中缓存能明显缩短起播时间
   if (prefs.precacheVideo) prefetchVideo(props.entry, prefetchCtl.signal)
-  // 首帧不等媒体信息：先按直连起播（浏览器多半能直接解码，不能的话再回退），
+  // 画质沿用上次的选择（浏览器不能转码时 rememberedMode 会回落为原画直连）
+  mode.value = rememberedMode()
+  // 首帧不等媒体信息：先按当前画质起播（浏览器多半能直接解码，不能的话再回退），
   // 媒体信息并行返回，避免 /media/info 的探测（含 CDN 缓存探测）拖慢起播。
   directSrc = directUrl()
-  void apply(0)
+  // 上次看到哪儿就接着看
+  const resume = getResumeTime(props.entry)
+  void apply(resume)
+  if (resume > 0) message.info(`已从上次的 ${formatDuration(resume)} 继续播放`, { duration: 2500 })
   void (async () => {
     try {
       const m = await mediaApi.info(props.entry.path, { silent: true })
@@ -567,6 +612,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  // 先记下位置：后面会清空 src 并卸载播放器
+  savePlayback(true)
   disposed = true
   applySeq++
   prefetchCtl.abort()
@@ -596,8 +643,10 @@ onBeforeUnmount(() => {
         @waiting="onWaiting"
         @stalled="onWaiting"
         @playing="onPlaying"
+        @pause="savePlayback(true)"
+        @ended="onEnded"
         @progress="clearStallWatchdog"
-        @timeupdate="clearStallWatchdog"
+        @timeupdate="onTimeUpdate"
       >
         <track
           v-if="subtitleSrc"
