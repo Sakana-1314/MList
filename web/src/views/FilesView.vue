@@ -70,11 +70,18 @@ const copy = useCopy()
 const vars = useThemeVars()
 
 // ---------- 路径与加载 ----------
-const currentPath = computed(() => {
+/**
+ * 路由里的完整路径。它可能是目录，也可能是目录下的文件：
+ * 打开视频时把地址栏换成视频路径，浏览器返回就只关闭播放（不会退到上级目录）。
+ */
+const routePath = computed(() => {
   const p = route.params.path
   const segs = Array.isArray(p) ? p : p ? [p] : []
   return normalizePath('/' + segs.join('/'))
 })
+
+/** 当前浏览的目录（由 resolveRoute 从路由里解析出来，可能是文件所在的目录） */
+const currentPath = ref('/')
 const isRoot = computed(() => currentPath.value === '/')
 
 const entries = ref<Entry[]>([])
@@ -84,35 +91,41 @@ const loadError = ref<{ status: number; message: string } | null>(null)
 const loadedPath = ref<string | null>(null)
 let controller: AbortController | null = null
 
-async function load(opts: { keepSelection?: boolean; silent?: boolean } = {}): Promise<void> {
+interface LoadOutcome {
+  ok: boolean
+  /** 请求被新的导航取消，调用方不应把它当成失败 */
+  aborted?: boolean
+  status?: number
+  message?: string
+}
+
+async function loadDir(path: string, opts: { keepSelection?: boolean; silent?: boolean } = {}): Promise<LoadOutcome> {
   controller?.abort()
   const ctl = new AbortController()
   controller = ctl
-  const path = currentPath.value
   if (!opts.silent) loading.value = true
   try {
     const r = await fsApi.list(path, { signal: ctl.signal, silent: true })
-    if (ctl.signal.aborted) return
+    if (ctl.signal.aborted) return { ok: false, aborted: true }
+    const changed = path !== currentPath.value || loadedPath.value !== path
     entries.value = r.entries
     dirWritable.value = r.writable
+    currentPath.value = path
+    loadedPath.value = path
+    if (changed && !opts.keepSelection) {
+      selected.value = []
+      anchor = null
+    }
     // 时长/分辨率仍在后台探测：稍后静默刷新一次（最多两轮），拿到后就不再刷新。
     scheduleMetaRefresh(path, !!r.meta_pending)
     loadError.value = null
-    loadedPath.value = path
-    if (opts.keepSelection) {
-      const exists = new Set(r.entries.map((e) => e.path))
-      selected.value = selected.value.filter((p) => exists.has(p))
-    } else {
-      selected.value = []
-    }
-    openPreviewFromQuery()
+    updateTitle()
+    return { ok: true }
   } catch (e) {
-    if (isAbortError(e)) return
+    if (isAbortError(e)) return { ok: false, aborted: true }
     const err = e instanceof ApiError ? e : new ApiError(0, '加载失败')
-    if (err.status === 401) return
-    loadError.value = { status: err.status, message: err.message }
-    entries.value = []
-    dirWritable.value = false
+    if (err.status === 401) return { ok: false, aborted: true }
+    return { ok: false, status: err.status, message: err.message }
   } finally {
     if (controller === ctl) {
       loading.value = false
@@ -121,16 +134,66 @@ async function load(opts: { keepSelection?: boolean; silent?: boolean } = {}): P
   }
 }
 
-watch(
-  currentPath,
-  (p) => {
-    selected.value = []
-    anchor = null
-    document.title = `${baseName(p) || '全部目录'} · MList`
-    void load()
-  },
-  { immediate: false },
-)
+/** 重新加载当前目录（刷新、上传完成、增删改之后） */
+async function reload(opts: { keepSelection?: boolean; silent?: boolean } = {}): Promise<void> {
+  const r = await loadDir(currentPath.value, opts)
+  if (r.ok) openPreviewFromQuery()
+  else if (!r.aborted) loadError.value = { status: r.status ?? 0, message: r.message ?? '加载失败' }
+}
+
+// 路由解析序号：快速连续导航时只采用最后一次的结果
+let resolveSeq = 0
+
+function entryAt(path: string): Entry | undefined {
+  return entries.value.find((e) => e.path === path)
+}
+
+/**
+ * 把路由解析成「浏览中的目录」或「目录 + 要预览的文件」。
+ *
+ * 目录先按目录处理；不是目录（服务端返回 400 不是目录 / 404）时按「父目录 + 文件名」
+ * 解析，于是刷新或直接打开视频链接也能恢复播放。
+ */
+async function resolveRoute(): Promise<void> {
+  const seq = ++resolveSeq
+  const target = routePath.value
+  // 已经在浏览这个目录；或目标就是列表里的条目（点开视频时必然如此）：不发请求
+  if (target === currentPath.value && loadedPath.value === target) {
+    syncPreviewFromRoute()
+    return
+  }
+  const known = entryAt(target)
+  if (known && !known.is_dir) {
+    syncPreviewFromRoute(known)
+    return
+  }
+  const asDir = await loadDir(target)
+  if (seq !== resolveSeq) return
+  if (asDir.ok) {
+    openPreviewFromQuery()
+    syncPreviewFromRoute()
+    return
+  }
+  if (asDir.aborted) return
+  // 不是目录：列出父目录，把最后一段当成文件名
+  const parent = parentPath(target)
+  const upper = await loadDir(parent)
+  if (seq !== resolveSeq) return
+  if (!upper.ok) {
+    if (upper.aborted) return
+    entries.value = []
+    dirWritable.value = false
+    loadError.value = { status: upper.status ?? 0, message: upper.message ?? '加载失败' }
+    return
+  }
+  const entry = entryAt(target)
+  if (entry) {
+    syncPreviewFromRoute(entry)
+    return
+  }
+  message.warning(`未找到：${baseName(target)}`)
+  void router.replace(filesRoute(parent))
+}
 
 function navigate(path: string, query?: Record<string, string>): void {
   void router.push(filesRoute(path, query))
@@ -159,7 +222,7 @@ function scheduleMetaRefresh(path: string, pending: boolean): void {
   if (metaTimer) clearTimeout(metaTimer)
   metaTimer = setTimeout(() => {
     metaTimer = undefined
-    if (currentPath.value === path && !loading.value) void load({ keepSelection: true, silent: true })
+    if (currentPath.value === path && !loading.value) void loadDir(path, { keepSelection: true, silent: true })
   }, delay)
 }
 
@@ -171,7 +234,7 @@ watch(
     if (!c) return
     if (c.dir === currentPath.value || isAncestor(currentPath.value, c.dir)) {
       if (reloadTimer) clearTimeout(reloadTimer)
-      reloadTimer = setTimeout(() => void load({ keepSelection: true, silent: true }), 600)
+      reloadTimer = setTimeout(() => void reload({ keepSelection: true, silent: true }), 600)
     }
   },
 )
@@ -243,43 +306,123 @@ function clearSelection(): void {
 const previewShow = ref(false)
 const previewIndex = ref(0)
 const previewItems = ref<Entry[]>([])
+/**
+ * 预览的三种状态：
+ * - `closed`：没有预览；
+ * - `local`：图片/音频/PDF/文本等，纯前端状态，地址栏仍指向目录；
+ * - `route`：视频，地址栏就是视频路径。浏览器返回只关闭播放，不会退到上级目录。
+ */
+type PreviewMode = 'closed' | 'local' | 'route'
+const previewMode = ref<PreviewMode>('closed')
+/** route 模式下地址栏里的视频路径，用于页面标题 */
+const previewFile = ref('')
+/** 是否为「我们主动 push 了视频路由」：关闭时据此决定 back 还是 replace */
+let previewPushed = false
+
+const previewableItems = (): Entry[] => sorted.value.filter(isPreviewable)
+const videoItems = (): Entry[] => sorted.value.filter((e) => !e.is_dir && e.kind === 'video')
+
+function updateTitle(): void {
+  const name = previewFile.value ? baseName(previewFile.value) : baseName(currentPath.value) || '全部目录'
+  document.title = `${name} · MList`
+}
 
 function open(entry: Entry): void {
   if (entry.is_dir) {
     navigate(entry.path)
     return
   }
-  if (isPreviewable(entry)) {
-    const list = sorted.value.filter(isPreviewable)
-    previewItems.value = list
-    previewIndex.value = Math.max(0, list.findIndex((e) => e.path === entry.path))
-  } else {
-    previewItems.value = [entry]
-    previewIndex.value = 0
+  if (entry.kind === 'video') {
+    // 视频：地址栏换成视频路径，浏览器返回即关闭播放
+    if (routePath.value === entry.path) {
+      syncPreviewFromRoute(entry)
+      return
+    }
+    previewPushed = true
+    void router.push(filesRoute(entry.path))
+    return
   }
+  openLocal(entry)
+}
+
+/** 本地预览：不改地址栏（文本编辑有未保存状态，避免与浏览器返回冲突） */
+function openLocal(entry: Entry): void {
+  const list = isPreviewable(entry) ? previewableItems() : [entry]
+  previewItems.value = list.length ? list : [entry]
+  previewIndex.value = Math.max(0, previewItems.value.findIndex((e) => e.path === entry.path))
+  previewMode.value = 'local'
+  previewFile.value = ''
   previewShow.value = true
+  updateTitle()
 }
 
-/** 在新标签页打开：文件夹进入目录，文件打开预览（复用 ?preview= 路由参数）。 */
+/** 按路由里的文件路径打开预览：视频走 route 模式，其它类型退回本地预览 */
+function syncPreviewFromRoute(entry?: Entry): void {
+  const target = routePath.value
+  const e = entry ?? (target === currentPath.value ? undefined : entryAt(target))
+  if (!e || e.is_dir) {
+    // 路由回到目录：说明是按了浏览器的返回键，关闭路由驱动的播放
+    if (previewMode.value === 'route') closePreview()
+    updateTitle()
+    return
+  }
+  if (e.kind === 'video') {
+    const list = videoItems()
+    previewItems.value = list.length ? list : [e]
+    previewIndex.value = Math.max(0, previewItems.value.findIndex((x) => x.path === e.path))
+    previewMode.value = 'route'
+    previewFile.value = e.path
+    previewShow.value = true
+    updateTitle()
+    return
+  }
+  openLocal(e)
+}
+
+/** 只重置预览状态，不做任何跳转 */
+function closePreview(): void {
+  previewShow.value = false
+  previewMode.value = 'closed'
+  previewFile.value = ''
+  previewPushed = false
+}
+
+// route 模式下切换到上一个/下一个视频时，地址栏跟着走（replace，不新增历史）
+watch(previewIndex, () => {
+  if (!previewShow.value || previewMode.value !== 'route') return
+  const cur = previewItems.value[previewIndex.value]
+  if (!cur || cur.kind !== 'video' || routePath.value === cur.path) return
+  void router.replace(filesRoute(cur.path))
+})
+
+/** 在新标签页打开：文件夹进入目录，文件直接打开预览（视频即播放） */
 function openInNewTab(entry: Entry): void {
-  const target = entry.is_dir
-    ? filesRoute(entry.path)
-    : filesRoute(parentPath(entry.path), { preview: entry.name })
-  window.open(router.resolve(target).href, '_blank', 'noopener')
+  window.open(router.resolve(filesRoute(entry.path)).href, '_blank', 'noopener')
 }
 
+/** 旧链接的 ?preview= 参数：目录加载后按文件名打开，视频升级成文件路径 */
 function openPreviewFromQuery(): void {
   const name = route.query.preview
   if (typeof name !== 'string' || !name) return
   const entry = entries.value.find((e) => e.name === name)
-  if (entry) {
-    selected.value = [entry.path]
-    anchor = entry.path
-    if (!entry.is_dir) open(entry)
-  } else {
+  if (!entry) {
     message.warning(`未找到文件：${name}`)
+    clearPreviewQuery()
+    return
   }
-  if (!entry || entry.is_dir) clearPreviewQuery()
+  if (entry.is_dir) {
+    clearPreviewQuery()
+    return
+  }
+  selected.value = [entry.path]
+  anchor = entry.path
+  if (entry.kind === 'video') {
+    // 换成视频路径，这样返回键只关闭播放；replace 不额外留下历史记录
+    previewPushed = false
+    void router.replace(filesRoute(entry.path))
+    return
+  }
+  openLocal(entry)
 }
 
 function clearPreviewQuery(): void {
@@ -297,6 +440,13 @@ function onPreviewClosed(): void {
     anchor = cur.path
   }
   clearPreviewQuery()
+  const wasRoute = previewMode.value === 'route'
+  const pushed = previewPushed
+  closePreview()
+  if (!wasRoute) return
+  // 把地址栏里的视频路径去掉：我们 push 的用 back（不新增历史），直接打开的用 replace
+  if (pushed) router.back()
+  else void router.replace(filesRoute(currentPath.value))
 }
 
 // ---------- 上传 ----------
@@ -365,7 +515,7 @@ function startMkdir(): void {
 async function doMkdir(name: string): Promise<void> {
   const entry = await fsApi.mkdir(joinPath(currentPath.value, name))
   message.success('文件夹已创建')
-  await load({ silent: true })
+  await reload({ silent: true })
   if (entry?.path) selected.value = [entry.path]
 }
 
@@ -382,7 +532,7 @@ async function doRename(name: string): Promise<boolean | void> {
   if (name === t.name) return
   const entry = await fsApi.rename(t.path, name)
   message.success('已重命名')
-  await load({ silent: true })
+  await reload({ silent: true })
   selected.value = [entry?.path ?? joinPath(currentPath.value, name)]
 }
 
@@ -426,7 +576,7 @@ async function doTransfer(dest: string): Promise<void> {
       /* 错误已提示 */
     } finally {
       loadingMsg.destroy()
-      await load({ silent: true })
+      await reload({ silent: true })
     }
   }
   await run(sources, false)
@@ -485,7 +635,7 @@ function startDelete(targets?: Entry[]): void {
       } catch {
         /* 错误已提示 */
       }
-      await load({ silent: true })
+      await reload({ silent: true })
     },
   })
 }
@@ -631,7 +781,7 @@ function onCtxSelect(key: string): void {
       selectAll()
       break
     case 'refresh':
-      void load({ keepSelection: true })
+      void reload({ keepSelection: true })
       break
   }
 }
@@ -674,10 +824,11 @@ function onKeydown(e: KeyboardEvent): void {
   }
 }
 
+watch(routePath, () => void resolveRoute())
+
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
-  document.title = `${baseName(currentPath.value) || '全部目录'} · MList`
-  void load()
+  void resolveRoute()
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
@@ -688,7 +839,7 @@ onBeforeUnmount(() => {
 
 function onPreviewSaved(saved: Entry): void {
   if (saved?.path) previewItems.value = previewItems.value.map((e) => (e.path === saved.path ? { ...e, ...saved } : e))
-  void load({ keepSelection: true, silent: true })
+  void reload({ keepSelection: true, silent: true })
 }
 
 const emptyText = computed(() => {
@@ -754,7 +905,7 @@ const emptyText = computed(() => {
           <template #icon><n-icon :component="AddOutline" /></template>
           <span class="btn-text">新建文件夹</span>
         </n-button>
-        <n-button size="small" quaternary :loading="loading" @click="load({ keepSelection: true })">
+        <n-button size="small" quaternary :loading="loading" @click="reload({ keepSelection: true })">
           <template #icon><n-icon :component="RefreshOutline" /></template>
           <span class="btn-text">刷新</span>
         </n-button>
@@ -810,7 +961,7 @@ const emptyText = computed(() => {
       >
         <template #footer>
           <n-button @click="navigate('/')">返回全部目录</n-button>
-          <n-button type="primary" style="margin-left: 8px" @click="load()">重试</n-button>
+          <n-button type="primary" style="margin-left: 8px" @click="resolveRoute()">重试</n-button>
         </template>
       </n-result>
       <template v-else>
