@@ -1,4 +1,6 @@
+import { isAbortError, withRetry, type RetryOptions } from '@/utils/retry'
 import { clearToken, getToken } from './token'
+export { isAbortError } from '@/utils/retry'
 
 /**
  * API 前缀。默认与后端同源（/api/v1）；演示站等场景可用 VITE_API_BASE
@@ -33,6 +35,13 @@ export interface RequestOptions {
   silent?: boolean
   /** 为 true 时 401 不触发跳转登录（例如登录接口本身） */
   noAuthRedirect?: boolean
+  /**
+   * 失败后的重试策略，默认不重试。
+   *
+   * 只重试可重试的错误（网络错误、408/425/429/5xx），401 与其它 4xx 直接失败；
+   * 重试期间不会弹出全局错误提示，只在最终失败时提示一次。
+   */
+  retry?: number | RetryOptions
 }
 
 interface HttpHooks {
@@ -140,7 +149,11 @@ export function reportError(message: string): void {
   hooks.onError(message)
 }
 
-export async function request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
+/**
+ * 发一次请求。notify 为 false 时不弹全局错误提示：重试场景下只有最终失败才提示，
+ * 否则弱网会连续弹出多条「网络错误」。
+ */
+async function send<T>(method: string, path: string, opts: RequestOptions, notify: boolean): Promise<T> {
   const headers: Record<string, string> = { ...authHeaders(), ...opts.headers }
   let body: BodyInit | undefined
   if (opts.rawBody !== undefined) {
@@ -160,9 +173,9 @@ export async function request<T>(method: string, path: string, opts: RequestOpti
       credentials: 'same-origin',
     })
   } catch (e) {
-    if (e instanceof DOMException && e.name === 'AbortError') throw e
+    if (isAbortError(e)) throw e
     const err = new ApiError(0, '网络错误，无法连接服务器')
-    if (!opts.silent) hooks.onError(err.message)
+    if (notify && !opts.silent) hooks.onError(err.message)
     throw err
   }
 
@@ -173,7 +186,7 @@ export async function request<T>(method: string, path: string, opts: RequestOpti
 
   if (!res.ok) {
     const { message, data } = await readError(res)
-    if (!opts.silent) hooks.onError(message)
+    if (notify && !opts.silent) hooks.onError(message)
     throw new ApiError(res.status, message, data)
   }
 
@@ -189,14 +202,31 @@ export async function request<T>(method: string, path: string, opts: RequestOpti
   }
 }
 
+export async function request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
+  const { retry, ...rest } = opts
+  const retryOpts: RetryOptions = typeof retry === 'object' && retry !== null ? retry : { retries: retry ?? 0 }
+  const retries = Math.max(0, Math.trunc(retryOpts.retries ?? 0))
+  if (!retries) return send<T>(method, path, rest, true)
+
+  try {
+    return await withRetry<T>(() => send<T>(method, path, rest, false), {
+      ...retryOpts,
+      retries,
+      signal: rest.signal ?? retryOpts.signal,
+    })
+  } catch (e) {
+    // 401 已由 handleUnauthorized 统一提示并跳转，这里不再重复。
+    const handled = e instanceof ApiError && e.status === 401
+    if (!rest.silent && !handled && !isAbortError(e)) {
+      hooks.onError(e instanceof Error && e.message ? e.message : '网络错误，请稍后重试')
+    }
+    throw e
+  }
+}
+
 export const http = {
   get: <T>(path: string, opts?: RequestOptions) => request<T>('GET', path, opts),
   post: <T>(path: string, body?: unknown, opts?: RequestOptions) => request<T>('POST', path, { ...opts, body }),
   put: <T>(path: string, body?: unknown, opts?: RequestOptions) => request<T>('PUT', path, { ...opts, body }),
   del: <T>(path: string, opts?: RequestOptions) => request<T>('DELETE', path, opts),
-}
-
-/** 判断错误是否为请求被取消 */
-export function isAbortError(e: unknown): boolean {
-  return e instanceof DOMException && e.name === 'AbortError'
 }
