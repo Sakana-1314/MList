@@ -14,10 +14,12 @@ export const mediaApi = {
     return buildUrl('/media/thumb', { d: entry.thumb, s: entry.thumb_sig, size })
   },
   async info(path: string, opts?: RequestOptions): Promise<MediaInfo> {
-    return normMediaInfo(await http.get<MediaInfo>('/media/info', { ...opts, query: { path } }))
+    // 弱网下媒体信息经常「慢但最终成功」：多试几次，失败也不影响播放（播放器按直连先起播）
+    return normMediaInfo(await http.get<MediaInfo>('/media/info', { retry: 3, ...opts, query: { path } }))
   },
   transcode(req: TranscodeRequest, opts?: RequestOptions): Promise<TranscodeResponse> {
-    return http.post<TranscodeResponse>('/media/transcode', req, opts)
+    // 服务端按「内容指纹 + 画质 + 码率 + 音轨」派生会话 ID，重复创建是幂等的，可以安全重试
+    return http.post<TranscodeResponse>('/media/transcode', req, { retry: 2, ...opts })
   },
   stopHls(id: string): Promise<void> {
     return http.del<void>(`/media/hls/${encodeURIComponent(id)}`, { silent: true })

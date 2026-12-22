@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { NAlert, NIcon, NSelect, NSpin, useMessage, type SelectOption } from 'naive-ui'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { NAlert, NButton, NIcon, NSelect, NSpin, useMessage, type SelectOption } from 'naive-ui'
 import { InformationCircleOutline } from '@vicons/ionicons5'
 import type HlsType from 'hls.js'
 import type { CDNCacheNode, Entry, MediaInfo, Quality } from '@/api/types'
@@ -11,6 +11,7 @@ import { getToken } from '@/api/token'
 import { usePrefsStore } from '@/stores/prefs'
 import { baseName } from '@/utils/path'
 import { formatBitrate, formatDuration } from '@/utils/format'
+import { sleep } from '@/utils/retry'
 
 const props = defineProps<{ entry: Entry }>()
 const message = useMessage()
@@ -24,9 +25,10 @@ const infoLoading = ref(true)
 const mode = ref<Mode>('direct')
 const audioTrack = ref(0)
 const subtitleIdx = ref(-1)
-const loading = ref(false)
 const error = ref('')
 const showInfo = ref(false)
+/** 播放状态文案：准备转码 / 缓冲中 / 正在重试；空串表示正常播放 */
+const status = ref('')
 
 const session = ref<string | null>(null)
 const hls = shallowRef<HlsType | null>(null)
@@ -34,6 +36,14 @@ let fallbackTried = false
 let cdnFallbackTried = false
 let disposed = false
 let applySeq = 0
+/** 当前直连地址（CDN 签名直链或同源地址），重试时复用 */
+let directSrc = ''
+/** 是否已经出过画面：出了画面之后就不再按媒体信息自动切画质 */
+let started = false
+/** 用户手动选过画质/码率/音轨，之后不再自动切换 */
+let userPicked = false
+/** 直连模式下因网络错误重试的次数 */
+let directRetries = 0
 
 const IMAGE_SUBS = new Set(['hdmv_pgs_subtitle', 'pgssub', 'dvd_subtitle', 'dvdsub', 'dvb_subtitle', 'xsub'])
 
@@ -186,8 +196,13 @@ function seekWhenReady(v: HTMLVideoElement, t: number): void {
   v.addEventListener('loadedmetadata', h, { once: true })
 }
 
-// 转码会话可能因缓存淘汰或服务重启而失效（404），此时自动重建一次
+// 转码会话可能因缓存淘汰或服务重启而失效（404），此时自动重建
 let sessionRecreates = 0
+
+/** 当前直连地址：配置了 CDN 时优先用固定签名直链（URL 不变、允许公开缓存） */
+function directUrl(): string {
+  return props.entry.cdn_url || fsApi.rawUrl(props.entry.path)
+}
 
 async function apply(startAt = 0, recreating = false): Promise<void> {
   if (!recreating) sessionRecreates = 0
@@ -195,23 +210,25 @@ async function apply(startAt = 0, recreating = false): Promise<void> {
   const v = videoRef.value
   if (!v) return
   error.value = ''
+  clearStallWatchdog()
   destroyHls()
   const oldSession = session.value
   session.value = null
   stopSession(oldSession)
   resetVideo()
   cdnFallbackTried = false
+  directRetries = 0
 
   if (mode.value === 'direct' && audioTrack.value === 0) {
-    // 配置了 CDN 时优先使用固定签名直链：URL 不变且允许公开缓存，
-    // 播放器命中的是 CDN 边缘节点上预热好的副本。
-    v.src = props.entry.cdn_url || fsApi.rawUrl(props.entry.path)
+    directSrc = directUrl()
+    status.value = ''
+    v.src = directSrc
     seekWhenReady(v, startAt)
     void v.play().catch(() => {})
     return
   }
 
-  loading.value = true
+  status.value = '正在准备转码…'
   try {
     const quality: Quality = mode.value === 'direct' ? 'original' : mode.value
     const r = await mediaApi.transcode({
@@ -232,33 +249,76 @@ async function apply(startAt = 0, recreating = false): Promise<void> {
     const { default: Hls } = await import('hls.js')
     if (seq !== applySeq || disposed) return
     if (Hls.isSupported()) {
+      // 弱网策略：大幅放宽加载超时与重试次数，按指数退避重试；
+      // 缓冲目标调大，尽量在断流之前多存几秒，代价是多占一些内存与带宽。
+      const retryPolicy = (tfbt: number, loadTime: number, retries: number, base: number, max: number) => ({
+        default: {
+          maxTimeToFirstByteMs: tfbt,
+          maxLoadTimeMs: loadTime,
+          timeoutRetry: { maxNumRetry: retries, retryDelayMs: base, maxRetryDelayMs: max, backoff: 'exponential' as const },
+          errorRetry: { maxNumRetry: retries, retryDelayMs: base, maxRetryDelayMs: max, backoff: 'exponential' as const },
+        },
+      })
       const inst = new Hls({
         startPosition: startAt > 0 ? startAt : -1,
-        maxBufferLength: 30,
+        enableWorker: true,
+        startFragPrefetch: true,
+        maxBufferLength: 60,
+        maxMaxBufferLength: 600,
+        maxBufferSize: 100 * 1000 * 1000,
+        backBufferLength: 30,
+        capLevelToPlayerSize: true,
+        lowLatencyMode: false,
+        manifestLoadPolicy: retryPolicy(15000, 30000, 4, 500, 8000),
+        playlistLoadPolicy: retryPolicy(15000, 60000, 4, 500, 8000),
+        // 分片由服务端按「一个会话一个 ffmpeg」串行生成，并行拉取只会让转码反复重启，
+        // 所以这里只放宽重试与超时，靠顺序加载 + 大缓冲抵抗弱网。
+        fragLoadPolicy: retryPolicy(20000, 180000, 12, 500, 15000),
         xhrSetup: (xhr) => {
           const t = getToken()
           if (t) xhr.setRequestHeader('Authorization', `Bearer ${t}`)
         },
       })
       let netRetries = 0
+      let mediaRecovered = false
       inst.on(Hls.Events.ERROR, (_evt, data) => {
         if (!data.fatal) return
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && data.response?.code === 404 && sessionRecreates < 1) {
-          sessionRecreates++
-          void apply(v.currentTime || startAt, true)
+        if (seq !== applySeq) return
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          const code = data.response?.code
+          // 会话被缓存淘汰或服务重启：重建一次（最多两次），从当前位置继续
+          if ((code === 404 || code === 410) && sessionRecreates < 2) {
+            sessionRecreates++
+            status.value = '转码会话已失效，正在重新准备…'
+            void sleep(400 * sessionRecreates).then(() => {
+              if (seq === applySeq && !disposed) void apply(v.currentTime || startAt, true)
+            })
+            return
+          }
+          if (netRetries < 6) {
+            netRetries++
+            const delay = Math.min(8000, 500 * 2 ** (netRetries - 1))
+            status.value = `网络不稳定，正在重试（${netRetries}/6）…`
+            void sleep(delay).then(() => {
+              if (seq !== applySeq || disposed) return
+              status.value = '缓冲中…'
+              inst.startLoad()
+            })
+            return
+          }
+        }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !mediaRecovered) {
+          mediaRecovered = true
+          inst.recoverMediaError()
           return
         }
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 3) {
-          netRetries++
-          inst.startLoad()
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-          inst.recoverMediaError()
-        } else {
-          error.value = `播放失败：${data.details}`
-          destroyHls()
-        }
+        status.value = ''
+        error.value = `播放失败：${data.details}`
+        destroyHls()
       })
       inst.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (seq !== applySeq) return
+        status.value = '缓冲中…'
         void v.play().catch(() => {})
       })
       // hls.js does not reliably honour startPosition for these on-demand
@@ -274,12 +334,14 @@ async function apply(startAt = 0, recreating = false): Promise<void> {
       seekWhenReady(v, startAt)
       void v.play().catch(() => {})
     } else {
+      status.value = ''
       error.value = '当前浏览器不支持 HLS 播放'
     }
   } catch {
-    if (seq === applySeq) error.value = '创建转码会话失败'
-  } finally {
-    if (seq === applySeq) loading.value = false
+    if (seq === applySeq) {
+      status.value = ''
+      error.value = '创建转码会话失败，请重试'
+    }
   }
 }
 
@@ -288,42 +350,125 @@ function currentTime(): number {
 }
 
 function onModeChange(v: Mode): void {
+  userPicked = true
   mode.value = v
   void apply(currentTime())
 }
 
 function onBitrateChange(k: number): void {
+  userPicked = true
   prefs.videoBitrate = k
   if (transcoding.value) void apply(currentTime())
 }
 
 function onAudioChange(i: number): void {
+  userPicked = true
   audioTrack.value = i
   if (i !== 0 && mode.value === 'direct') mode.value = defaultQuality(info.value)
   void apply(currentTime())
 }
 
+/** 网络错误后续播：重新选源并跳回原来的位置（Range 请求从断点继续） */
+async function retryDirect(): Promise<void> {
+  if (directRetries >= 3) return
+  directRetries++
+  const seq = applySeq
+  status.value = `网络中断，正在重试（${directRetries}/3）…`
+  const t = currentTime()
+  await sleep(Math.min(8000, 800 * 2 ** (directRetries - 1)))
+  if (disposed || seq !== applySeq) return
+  const v = videoRef.value
+  if (!v) return
+  v.removeAttribute('src')
+  v.load()
+  v.src = directSrc || directUrl()
+  seekWhenReady(v, t)
+  status.value = '缓冲中…'
+  void v.play().catch(() => {})
+}
+
 function onVideoError(): void {
   const v = videoRef.value
-  if (!v || !v.error) return
-  if (mode.value === 'direct' && !hls.value) {
-    // CDN 不可达时先回退到同源的直连地址，再考虑转码。
+  const err = v?.error
+  if (!v || !err) return
+  if (mode.value !== 'direct' || hls.value) return
+  // 网络类错误才值得重试或换源；解码/格式错误换地址也没用，直接转码。
+  if (err.code === err.MEDIA_ERR_NETWORK) {
+    // 1) 网络抖动/中断：退避后续播，最多 3 次
+    if (directRetries < 3) {
+      status.value = ''
+      void retryDirect()
+      return
+    }
+    // 2) 多次失败后 CDN 视为不可达，回退到同源直连再试一次
     if (props.entry.cdn_url && !cdnFallbackTried) {
       cdnFallbackTried = true
-      v.src = fsApi.rawUrl(props.entry.path)
+      directSrc = fsApi.rawUrl(props.entry.path)
+      const t = currentTime()
+      v.src = directSrc
+      seekWhenReady(v, t)
       void v.play().catch(() => {})
       return
     }
-    if (!fallbackTried && transcodePlayable) {
-      fallbackTried = true
-      message.info('浏览器无法直接播放该视频，已切换为转码播放')
-      const t = v.currentTime
-      mode.value = defaultQuality(info.value)
-      void apply(t)
-    } else {
-      error.value = transcodePlayable ? '视频无法播放' : '浏览器无法播放该视频（转码仅输出 H.265）'
-    }
   }
+  // 3) 浏览器无法直接播放该视频：转码
+  if (!fallbackTried && transcodePlayable) {
+    fallbackTried = true
+    message.info('浏览器无法直接播放该视频，已切换为转码播放')
+    mode.value = defaultQuality(info.value)
+    void apply(v.currentTime)
+  } else {
+    status.value = ''
+    error.value = transcodePlayable ? '视频无法播放' : '浏览器无法播放该视频（转码仅输出 H.265）'
+  }
+}
+
+/** 卡顿看门狗：长时间没有进展就主动重试，避免弱网下永远停在缓冲圈上 */
+const STALL_TIMEOUT = 12000
+let stallTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearStallWatchdog(): void {
+  if (stallTimer) {
+    clearTimeout(stallTimer)
+    stallTimer = undefined
+  }
+}
+
+function armStallWatchdog(): void {
+  if (stallTimer) return
+  stallTimer = setTimeout(() => {
+    stallTimer = undefined
+    const v = videoRef.value
+    if (!v || disposed || v.readyState >= 3) return
+    if (v.paused) return
+    if (hls.value) {
+      status.value = '缓冲中断，正在重试…'
+      hls.value.startLoad()
+      return
+    }
+    status.value = ''
+    void retryDirect()
+  }, STALL_TIMEOUT)
+}
+
+function onWaiting(): void {
+  if (!status.value) status.value = '缓冲中…'
+  armStallWatchdog()
+}
+
+function onPlaying(): void {
+  started = true
+  directRetries = 0
+  status.value = ''
+  clearStallWatchdog()
+}
+
+function retryPlayback(): void {
+  error.value = ''
+  fallbackTried = false
+  cdnFallbackTried = false
+  sessionRecreates = 0
+  void apply(currentTime())
 }
 
 function onTrackLoad(): void {
@@ -389,27 +534,36 @@ function onPageHide(): void {
   }).catch(() => {})
 }
 
-onMounted(async () => {
+onMounted(() => {
   window.addEventListener('pagehide', onPageHide)
   document.addEventListener('fullscreenchange', onFullscreenChange)
   document.addEventListener('webkitfullscreenchange', onFullscreenChange)
-  try {
-    info.value = await mediaApi.info(props.entry.path, { silent: true })
-  } catch {
-    info.value = null
-  } finally {
-    infoLoading.value = false
-  }
-  if (disposed) return
-  mode.value = !info.value || info.value.direct_play ? 'direct' : defaultQuality(info.value)
-  // 默认选中第一个文本字幕？保持关闭，避免意外遮挡
-  await nextTick()
+  // 首帧不等媒体信息：先按直连起播（浏览器多半能直接解码，不能的话再回退），
+  // 媒体信息并行返回，避免 /media/info 的探测（含 CDN 缓存探测）拖慢起播。
+  directSrc = directUrl()
   void apply(0)
+  void (async () => {
+    try {
+      const m = await mediaApi.info(props.entry.path, { silent: true })
+      if (disposed) return
+      info.value = m
+      // 浏览器不能直接播放、且还没出画面、用户也没手动选过画质时才自动切转码
+      if (!userPicked && !started && !m.direct_play && transcodePlayable && mode.value === 'direct') {
+        mode.value = defaultQuality(m)
+        void apply(videoRef.value?.currentTime ?? 0)
+      }
+    } catch {
+      if (!disposed) info.value = null
+    } finally {
+      if (!disposed) infoLoading.value = false
+    }
+  })()
 })
 
 onBeforeUnmount(() => {
   disposed = true
   applySeq++
+  clearStallWatchdog()
   window.removeEventListener('pagehide', onPageHide)
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   document.removeEventListener('webkitfullscreenchange', onFullscreenChange)
@@ -429,9 +583,14 @@ onBeforeUnmount(() => {
         class="video"
         controls
         playsinline
-        preload="metadata"
+        preload="auto"
         :poster="mediaApi.thumbUrl(entry, 1024) || undefined"
         @error="onVideoError"
+        @waiting="onWaiting"
+        @stalled="onWaiting"
+        @playing="onPlaying"
+        @progress="clearStallWatchdog"
+        @timeupdate="clearStallWatchdog"
       >
         <track
           v-if="subtitleSrc"
@@ -444,7 +603,7 @@ onBeforeUnmount(() => {
           @load="onTrackLoad"
         />
       </video>
-      <div v-if="loading || infoLoading" class="overlay"><n-spin /><span>{{ infoLoading ? '读取媒体信息…' : '正在准备转码…' }}</span></div>
+      <div v-if="status" class="overlay"><n-spin /><span>{{ status }}</span></div>
 
       <!-- 媒体信息：半透明浮窗，悬在画面上，不再占下方一行 -->
       <transition name="fade">
@@ -472,6 +631,7 @@ onBeforeUnmount(() => {
               </div>
             </template>
           </template>
+          <div v-else-if="infoLoading">读取媒体信息…</div>
           <div v-else>无法获取媒体信息（服务器可能未安装 ffmpeg）</div>
         </div>
       </transition>
@@ -518,7 +678,12 @@ onBeforeUnmount(() => {
       </a>
     </div>
 
-    <n-alert v-if="error" type="error" class="err" :bordered="false">{{ error }}</n-alert>
+    <n-alert v-if="error" type="error" class="err" :bordered="false">
+      <div class="err-row">
+        <span>{{ error }}</span>
+        <n-button size="tiny" secondary @click="retryPlayback">重试</n-button>
+      </div>
+    </n-alert>
   </div>
 </template>
 
@@ -635,5 +800,11 @@ onBeforeUnmount(() => {
 }
 .err {
   flex-shrink: 0;
+}
+.err-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
 }
 </style>
