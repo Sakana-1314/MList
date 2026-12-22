@@ -86,10 +86,13 @@ var activeTypes = map[string]bool{
 // @Description 对可能被浏览器执行脚本的类型会附加 CSP sandbox。
 // @Description 除登录凭据外，还可以携带服务端签发的永久签名（v 与 s）：签名不包含时间戳，仅供 CDN 回源使用，
 // @Description 响应会带 Cache-Control: public 与长 max-age，供 CDN 按签名参数缓存整个对象。
+// @Description 视频文件按内容版本缓存：视频响应带 ETag，并在 URL 带 v（内容版本）时返回
+// @Description Cache-Control: private, max-age=86400, immutable，浏览器可长期缓存并支持 Range 续传；
+// @Description 不带 v 时只缓存 5 分钟。其它类型仍返回 private, no-store。
 // @Tags     文件
 // @Param    path query string true "文件的虚拟路径"
 // @Param    download query boolean false "为 true 时以附件形式下载（Content-Disposition: attachment）"
-// @Param    v query string false "内容版本（CDN 直链使用，由文件大小与修改时间生成）"
+// @Param    v query string false "内容版本（由文件大小与修改时间生成；登录态请求带上它即可让浏览器长期缓存）"
 // @Param    s query string false "服务端签发的永久签名（CDN 直链使用，与 v 配对）"
 // @Success  200 {string} binary "完整文件内容；响应头带 Content-Type 与 Accept-Ranges"
 // @Success  206 {string} binary "Range 请求命中的部分内容"
@@ -160,7 +163,20 @@ func serveRaw(c *gin.Context, fsys *vfs.FS, vpath string) {
 	h := c.Writer.Header()
 	h.Set("Content-Type", ct)
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Cache-Control", "private, no-store")
+	if vfs.KindOf(fi.Name(), false) == vfs.KindVideo {
+		// 视频值得缓存：播放器会分块（Range）反复请求同一地址，弱网下命中缓存能直接省掉回源。
+		// 只让浏览器缓存（private），反向代理/CDN 仍拿不到登录态内容；ETag 让条件请求与
+		// If-Range 续传可用。URL 带内容版本 v 时内容不会变，可以长期缓存；不带时保守 5 分钟。
+		h.Set("ETag", fmt.Sprintf("%q", cdn.Version(fi.Size(), fi.ModTime())))
+		if c.Query("v") != "" {
+			h.Set("Cache-Control", "private, max-age=86400, immutable")
+		} else {
+			h.Set("Cache-Control", "private, max-age=300")
+		}
+	} else {
+		// 文本/HTML/SVG 等不进浏览器缓存，避免把敏感内容或可执行内容留在磁盘上。
+		h.Set("Cache-Control", "private, no-store")
+	}
 	disposition := "inline"
 	if d := c.Query("download"); d == "1" || d == "true" {
 		disposition = "attachment"

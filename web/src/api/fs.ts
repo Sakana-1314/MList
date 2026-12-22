@@ -14,6 +14,14 @@ function normBatch(r: BatchResult | undefined): BatchResult {
   return { succeeded: arr(r?.succeeded), failed: arr(r?.failed) }
 }
 
+/**
+ * 视频的内容版本（大小 + 修改时间）。只作为浏览器缓存键拼进 URL，服务端不校验：
+ * 内容一变版本就变，URL 也就跟着变，旧缓存自然失效。
+ */
+function cacheVersion(e: Pick<Entry, 'size' | 'mod_time'>): string {
+  return `${e.size}-${e.mod_time}`
+}
+
 export const fsApi = {
   async list(path: string, opts?: RequestOptions): Promise<ListResponse> {
     const r = await http.get<ListResponse>('/fs/list', { ...opts, query: { path } })
@@ -73,6 +81,14 @@ export const fsApi = {
   /** 原始文件 URL（含 access_token），用于 <img>/<video>/<iframe>/<a>。 */
   rawUrl(path: string, download = false): string {
     return withToken(fsApi.rawPath(path, download))
+  },
+  /**
+   * 视频播放地址：配置了 CDN 时用固定签名直链（允许公开缓存），
+   * 否则用带内容版本的同源地址——服务端对视频返回可缓存响应头，浏览器可以长期缓存。
+   */
+  videoUrl(e: Pick<Entry, 'path' | 'size' | 'mod_time' | 'cdn_url'>): string {
+    if (e.cdn_url) return e.cdn_url
+    return withToken(buildUrl('/fs/raw', { path: e.path, v: cacheVersion(e) }))
   },
   uploadPath(path: string, overwrite: boolean): string {
     return buildUrl('/fs/file', { path, overwrite })

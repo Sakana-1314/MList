@@ -12,6 +12,8 @@ interface PrefsData {
   siderCollapsed: boolean
   /** 转码视频码率（kbps），取值只能是 2000 / 5000 / 10000 */
   videoBitrate: number
+  /** 是否在浏览目录时预缓存视频（提前放进 CDN 与浏览器缓存） */
+  precacheVideo: boolean
 }
 
 function load(): Partial<PrefsData> {
@@ -33,14 +35,17 @@ export const usePrefsStore = defineStore('prefs', () => {
   const videoBitrate = ref<number>(
     BITRATES.includes(Number(saved.videoBitrate)) ? Number(saved.videoBitrate) : 5000,
   )
+  // 默认开启：弱网/省流/蜂窝网络下 utils/precache 会自行跳过
+  const precacheVideo = ref<boolean>(saved.precacheVideo !== false)
 
-  watch([theme, viewMode, siderCollapsed, videoBitrate], () => {
+  watch([theme, viewMode, siderCollapsed, videoBitrate, precacheVideo], () => {
     try {
       const data: PrefsData = {
         theme: theme.value,
         viewMode: viewMode.value,
         siderCollapsed: siderCollapsed.value,
         videoBitrate: videoBitrate.value,
+        precacheVideo: precacheVideo.value,
       }
       localStorage.setItem(KEY, JSON.stringify(data))
     } catch {
@@ -52,5 +57,5 @@ export const usePrefsStore = defineStore('prefs', () => {
     theme.value = theme.value === 'auto' ? 'light' : theme.value === 'light' ? 'dark' : 'auto'
   }
 
-  return { theme, viewMode, siderCollapsed, videoBitrate, cycleTheme }
+  return { theme, viewMode, siderCollapsed, videoBitrate, precacheVideo, cycleTheme }
 })

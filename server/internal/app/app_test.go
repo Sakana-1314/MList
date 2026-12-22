@@ -783,6 +783,9 @@ func TestRawAndText(t *testing.T) {
 		rec.Header().Get("Accept-Ranges") != "bytes" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("raw: %v %q", rec.Header(), rec.Body.String())
 	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "private, no-store" {
+		t.Fatalf("text cache-control = %q, want no-store", cc)
+	}
 	if rec.Header().Get("Content-Security-Policy") != "" {
 		t.Fatal("plain text should not need a CSP")
 	}
@@ -845,6 +848,56 @@ func TestRawAndText(t *testing.T) {
 		t.Fatalf("truncated text: truncated=%v len=%d", tx["truncated"], len(tx["content"].(string)))
 	}
 	expect(t, e.do("GET", "/api/v1/fs/text?path="+q("/只读"), alice, nil), 400)
+}
+
+// TestRawVideoCacheHeaders 视频原始响应按内容版本缓存：始终带 ETag，URL 带 v 时可长期缓存，
+// 不带 v 时只缓存 5 分钟；非视频仍为 no-store。前端预取依赖这些响应头。
+func TestRawVideoCacheHeaders(t *testing.T) {
+	e := newEnv(t)
+	alice := e.alice()
+	body := strings.Repeat("v", 1024)
+	writeFile(t, filepath.Join(e.ro, "clip.mp4"), body)
+	raw := "/api/v1/fs/raw?path=" + q("/只读/clip.mp4")
+
+	rec := e.do("GET", raw, alice, nil)
+	expect(t, rec, 200)
+	if rec.Body.String() != body {
+		t.Fatalf("body len = %d, want %d", rec.Body.Len(), len(body))
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "private, max-age=300" {
+		t.Fatalf("Cache-Control = %q, want private, max-age=300", cc)
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("video response must carry an ETag")
+	}
+	if rec.Header().Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("Accept-Ranges = %q", rec.Header().Get("Accept-Ranges"))
+	}
+
+	// 带内容版本：内容不变则 URL 不变，可以让浏览器长期缓存。
+	rec = e.do("GET", raw+"&v="+q("1024-1"), alice, nil)
+	expect(t, rec, 200)
+	if cc := rec.Header().Get("Cache-Control"); cc != "private, max-age=86400, immutable" {
+		t.Fatalf("versioned Cache-Control = %q", cc)
+	}
+
+	// 条件请求与 Range 续传按 ETag 生效（播放器拖动进度依赖它）。
+	rec = e.do("GET", raw, alice, nil, withHeader("If-None-Match", etag))
+	expect(t, rec, 304)
+	rec = e.do("GET", raw, alice, nil, withHeader("Range", "bytes=4-7"), withHeader("If-Range", etag))
+	expect(t, rec, 206)
+	if rec.Body.String() != body[4:8] {
+		t.Fatalf("range body = %q", rec.Body.String())
+	}
+
+	// 非视频仍不进缓存：文本可能包含敏感内容。
+	writeFile(t, filepath.Join(e.ro, "note.txt"), "secret")
+	rec = e.do("GET", "/api/v1/fs/raw?path="+q("/只读/note.txt"), alice, nil)
+	expect(t, rec, 200)
+	if cc := rec.Header().Get("Cache-Control"); cc != "private, no-store" {
+		t.Fatalf("text Cache-Control = %q, want no-store", cc)
+	}
 }
 
 // ---------------------------------------------------------------------------

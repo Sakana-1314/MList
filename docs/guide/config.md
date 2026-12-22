@@ -81,3 +81,14 @@
 - 预热结果保存在 `data/cdn-warm.json`，重启后只补查未命中与新增文件。
 - 管理员可在 `GET /api/v1/admin/cdn` 查看进度，`POST /api/v1/admin/cdn/warm`
   立即触发一轮。
+
+## 浏览器缓存与前端预缓存
+
+- 视频（`/api/v1/fs/raw`）响应带 `ETag`，并返回 `Cache-Control: private`：
+  URL 带内容版本 `v`（由文件大小与修改时间生成，Web 端自动附加）时为
+  `max-age=86400, immutable`，不带时只有 5 分钟。`private` 只允许**浏览器**缓存，
+  反向代理与 CDN 拿不到登录态内容，只有带签名的直链才是 `public`。
+- 非视频类型仍为 `private, no-store`：文本、HTML、SVG 可能含敏感或可执行内容。
+- Web 端在目录列表到手后预取前 8 个视频：小文件整段、大文件只预取开头 4 MiB
+  （2 路并发），配置了 CDN 时同时让边缘节点缓存。省流模式、2G/3G、非 4G 蜂窝网络
+  或页面不可见时自动跳过；可在「账号设置 → 播放」里关闭。
