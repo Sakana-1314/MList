@@ -117,12 +117,13 @@ onMounted(() => {
 
 function openResult(r: SearchResult): void {
   if (r.is_dir) void router.push(filesRoute(r.path))
-  else void router.push(filesRoute(parentPath(r.path), { preview: r.name }))
+  // 文件直接打开它的路径：视频即开始播放，分类预览由文件页按类型处理
+  else void router.push(filesRoute(r.path))
 }
 
 function openParent(r: SearchResult, e: MouseEvent): void {
   e.stopPropagation()
-  void router.push(filesRoute(parentPath(r.path), { preview: r.name }))
+  void router.push(filesRoute(parentPath(r.path)))
 }
 
 </script>
