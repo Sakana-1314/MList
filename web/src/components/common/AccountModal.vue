@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { NDescriptions, NDescriptionsItem, NModal, NTabPane, NTabs, NTag } from 'naive-ui'
+import { NDescriptions, NDescriptionsItem, NModal, NSwitch, NTabPane, NTabs, NTag } from 'naive-ui'
 import ChangePasswordForm from './ChangePasswordForm.vue'
 import TokensTab from '@/components/account/TokensTab.vue'
 import S3KeysTab from '@/components/account/S3KeysTab.vue'
 import { useAuthStore } from '@/stores/auth'
+import { usePrefsStore } from '@/stores/prefs'
 import { formatDate } from '@/utils/format'
 
 const show = defineModel<boolean>('show', { default: false })
 const auth = useAuthStore()
+const prefs = usePrefsStore()
 </script>
 
 <template>
@@ -44,6 +46,18 @@ const auth = useAuthStore()
 
       <n-tab-pane name="tokens" tab="访问令牌"><tokens-tab /></n-tab-pane>
       <n-tab-pane name="s3" tab="S3 密钥"><s3-keys-tab /></n-tab-pane>
+      <n-tab-pane name="play" tab="播放">
+        <div class="pref">
+          <div class="pref-text">
+            <div class="pref-title">预缓存视频</div>
+            <div class="pref-desc">
+              浏览目录时提前把视频的开头（小视频则整段）缓存到浏览器与 CDN，点开播放更快。
+              省流模式、2G/3G 或非 4G 蜂窝网络下会自动跳过。
+            </div>
+          </div>
+          <n-switch v-model:value="prefs.precacheVideo" />
+        </div>
+      </n-tab-pane>
     </n-tabs>
   </n-modal>
 </template>
@@ -60,5 +74,23 @@ const auth = useAuthStore()
 }
 .muted {
   opacity: 0.6;
+}
+.pref {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  justify-content: space-between;
+}
+.pref-text {
+  min-width: 0;
+}
+.pref-title {
+  font-weight: 600;
+}
+.pref-desc {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  opacity: 0.65;
 }
 </style>

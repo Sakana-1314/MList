@@ -12,6 +12,7 @@ import { usePrefsStore } from '@/stores/prefs'
 import { baseName } from '@/utils/path'
 import { formatBitrate, formatDuration } from '@/utils/format'
 import { sleep } from '@/utils/retry'
+import { prefetchVideo } from '@/utils/precache'
 
 const props = defineProps<{ entry: Entry }>()
 const message = useMessage()
@@ -32,6 +33,8 @@ const status = ref('')
 
 const session = ref<string | null>(null)
 const hls = shallowRef<HlsType | null>(null)
+/** 打开播放器时预取开头用的取消信号 */
+const prefetchCtl = new AbortController()
 let fallbackTried = false
 let cdnFallbackTried = false
 let disposed = false
@@ -201,7 +204,8 @@ let sessionRecreates = 0
 
 /** 当前直连地址：配置了 CDN 时优先用固定签名直链（URL 不变、允许公开缓存） */
 function directUrl(): string {
-  return props.entry.cdn_url || fsApi.rawUrl(props.entry.path)
+  // 服务端对视频返回可缓存响应头，配合 URL 里的内容版本，浏览器可以长期缓存
+  return fsApi.videoUrl(props.entry)
 }
 
 async function apply(startAt = 0, recreating = false): Promise<void> {
@@ -538,6 +542,8 @@ onMounted(() => {
   window.addEventListener('pagehide', onPageHide)
   document.addEventListener('fullscreenchange', onFullscreenChange)
   document.addEventListener('webkitfullscreenchange', onFullscreenChange)
+  // 打开即预取开头，与播放并行：命中缓存能明显缩短起播时间
+  if (prefs.precacheVideo) prefetchVideo(props.entry, prefetchCtl.signal)
   // 首帧不等媒体信息：先按直连起播（浏览器多半能直接解码，不能的话再回退），
   // 媒体信息并行返回，避免 /media/info 的探测（含 CDN 缓存探测）拖慢起播。
   directSrc = directUrl()
@@ -563,6 +569,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true
   applySeq++
+  prefetchCtl.abort()
   clearStallWatchdog()
   window.removeEventListener('pagehide', onPageHide)
   document.removeEventListener('fullscreenchange', onFullscreenChange)

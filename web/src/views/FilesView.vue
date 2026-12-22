@@ -58,6 +58,7 @@ import { isPreviewable } from '@/utils/fileKind'
 import { formatSize } from '@/utils/format'
 import { downloadMany } from '@/utils/download'
 import { fromDataTransfer, fromFileList, hasFiles } from '@/utils/dropFiles'
+import { prefetchVideos } from '@/utils/precache'
 
 const route = useRoute()
 const router = useRouter()
@@ -119,6 +120,7 @@ async function loadDir(path: string, opts: { keepSelection?: boolean; silent?: b
     // 时长/分辨率仍在后台探测：稍后静默刷新一次（最多两轮），拿到后就不再刷新。
     scheduleMetaRefresh(path, !!r.meta_pending)
     loadError.value = null
+    precacheListing(path)
     updateTitle()
     return { ok: true }
   } catch (e) {
@@ -197,6 +199,23 @@ async function resolveRoute(): Promise<void> {
 
 function navigate(path: string, query?: Record<string, string>): void {
   void router.push(filesRoute(path, query))
+}
+
+// ---------- 视频预缓存 ----------
+// 列表到手后顺手把前几个视频预热进浏览器缓存（配置了 CDN 时同时也让边缘缓存），
+// 点开播放时就能直接命中。弱网/省流/蜂窝网络由 utils/precache 自行跳过。
+let precacheCtl: AbortController | null = null
+/** 已经预取过的目录：同一目录的静默刷新（补全时长/上传后刷新）不用重来一遍 */
+let precachePath = ''
+
+function precacheListing(path: string): void {
+  if (path === precachePath) return
+  precacheCtl?.abort()
+  const ctl = new AbortController()
+  precacheCtl = ctl
+  if (!prefs.precacheVideo) return
+  precachePath = path
+  prefetchVideos(entries.value, ctl.signal)
 }
 
 // ---------- 时长/分辨率补全 ----------
@@ -833,6 +852,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   controller?.abort()
+  precacheCtl?.abort()
   if (reloadTimer) clearTimeout(reloadTimer)
   if (metaTimer) clearTimeout(metaTimer)
 })

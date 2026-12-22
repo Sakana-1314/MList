@@ -3215,7 +3215,7 @@
     },
     "/fs/raw": {
       "get": {
-        "description": "以流的形式返回文件内容，支持 Range 请求，可用于断点续传与拖动进度。\n响应头带 Content-Type 与 Accept-Ranges；download 为 true 时以附件形式下载（Content-Disposition: attachment）。\n对可能被浏览器执行脚本的类型会附加 CSP sandbox。\n除登录凭据外，还可以携带服务端签发的永久签名（v 与 s）：签名不包含时间戳，仅供 CDN 回源使用，\n响应会带 Cache-Control: public 与长 max-age，供 CDN 按签名参数缓存整个对象。",
+        "description": "以流的形式返回文件内容，支持 Range 请求，可用于断点续传与拖动进度。\n响应头带 Content-Type 与 Accept-Ranges；download 为 true 时以附件形式下载（Content-Disposition: attachment）。\n对可能被浏览器执行脚本的类型会附加 CSP sandbox。\n除登录凭据外，还可以携带服务端签发的永久签名（v 与 s）：签名不包含时间戳，仅供 CDN 回源使用，\n响应会带 Cache-Control: public 与长 max-age，供 CDN 按签名参数缓存整个对象。\n视频文件按内容版本缓存：视频响应带 ETag，并在 URL 带 v（内容版本）时返回\nCache-Control: private, max-age=86400, immutable，浏览器可长期缓存并支持 Range 续传；\n不带 v 时只缓存 5 分钟。其它类型仍返回 private, no-store。",
         "parameters": [
           {
             "description": "文件的虚拟路径",
@@ -3235,7 +3235,7 @@
             }
           },
           {
-            "description": "内容版本（CDN 直链使用，由文件大小与修改时间生成）",
+            "description": "内容版本（由文件大小与修改时间生成；登录态请求带上它即可让浏览器长期缓存）",
             "in": "query",
             "name": "v",
             "schema": {
