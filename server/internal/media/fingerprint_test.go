@@ -145,3 +145,46 @@ func TestThumbnailSurvivesMove(t *testing.T) {
 		t.Fatalf("moving the file lost the cached preview:\n%s\n%s", out1, out2)
 	}
 }
+
+// The fingerprint memo is persisted: re-listing a large folder after a restart
+// must not read every file again.
+func TestFingerprintMemoPersists(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "fingerprints.json")
+	m := newFingerprintMemo()
+	m.setPath(state)
+	m.put("a|1|2", "digest-a")
+	m.put("b|3|4", "digest-b")
+	if err := m.save(); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded := newFingerprintMemo()
+	loaded.setPath(state)
+	if v, ok := loaded.get("a|1|2"); !ok || v != "digest-a" {
+		t.Fatalf("a|1|2 = %q, %v", v, ok)
+	}
+	if v, ok := loaded.get("b|3|4"); !ok || v != "digest-b" {
+		t.Fatalf("b|3|4 = %q, %v", v, ok)
+	}
+	// Saving again without changes is a no-op, not an error.
+	if err := loaded.save(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A corrupt state file must be ignored rather than break startup.
+func TestFingerprintMemoToleratesBadState(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "fingerprints.json")
+	if err := os.WriteFile(state, []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := newFingerprintMemo()
+	m.setPath(state)
+	if _, ok := m.get("x"); ok {
+		t.Fatal("corrupt state produced entries")
+	}
+	m.put("k", "v")
+	if v, ok := m.get("k"); !ok || v != "v" {
+		t.Fatalf("memo unusable after bad state: %q %v", v, ok)
+	}
+}
