@@ -24,14 +24,16 @@ function cacheVersion(e: Pick<Entry, 'size' | 'mod_time'>): string {
 
 export const fsApi = {
   /**
-   * 列出目录。digest 为 false 时不请求内容指纹（缩略图 URL 需要它），
-   * 目录选择器这类只关心名称与权限的场景可以省掉每个文件的内容读取。
+   * 列出目录。
+   *
+   * digest=false 时不计算内容指纹（缩略图 URL 需要它）；light=true 更进一步，
+   * 连媒体头也不读，只返回名称、大小、时间与权限——目录选择器用这一档。
    */
-  async list(path: string, opts: RequestOptions & { digest?: boolean } = {}): Promise<ListResponse> {
-    const { digest = true, ...rest } = opts
+  async list(path: string, opts: RequestOptions & { digest?: boolean; light?: boolean } = {}): Promise<ListResponse> {
+    const { digest = true, light = false, ...rest } = opts
     const r = await http.get<ListResponse>('/fs/list', {
       ...rest,
-      query: { path, digest: digest ? undefined : 0 },
+      query: { path, digest: digest ? undefined : 0, light: light ? 1 : undefined },
     })
     return {
       path: r.path ?? path,

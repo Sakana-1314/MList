@@ -3040,7 +3040,7 @@
     },
     "/fs/list": {
       "get": {
-        "description": "返回该目录下的文件与子目录；省略 path 时为虚拟根目录 /。\n每个条目带预览图摘要 thumb 与签名 thumb_sig，可直接用于获取预览图接口。\n图片带 width/height，视频带 duration 与分辨率。MP4/MOV/MKV 与常见图片\n直接读取文件头，无需转码；其他容器改由后台探测，此时响应的 meta_pending\n为 true，稍后重新请求列表即可拿到。\n每个可预览文件的内容指纹（thumb）需要读文件首尾，目录大时是主要开销；\n不需要预览的场景（目录选择器等）传 digest=false 可完全跳过这部分读取。",
+        "description": "返回该目录下的文件与子目录；省略 path 时为虚拟根目录 /。\n每个条目带预览图摘要 thumb 与签名 thumb_sig，可直接用于获取预览图接口。\n图片带 width/height，视频带 duration 与分辨率。MP4/MOV/MKV 与常见图片\n直接读取文件头，无需转码；其他容器改由后台探测，此时响应的 meta_pending\n为 true，稍后重新请求列表即可拿到。\n每个可预览文件的内容指纹（thumb）需要读文件首尾，目录大时是主要开销；\n不需要预览的场景（目录选择器等）传 digest=false 可完全跳过这部分读取。\nlight=true 更进一步：指纹与媒体头都不读，只返回名称、大小、时间与权限。",
         "parameters": [
           {
             "description": "目录的虚拟路径，省略时为根目录 /",
@@ -3057,6 +3057,15 @@
             "name": "digest",
             "schema": {
               "default": true,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "为 true 时不读任何文件内容：不算指纹、不读媒体头，只返回名称/大小/时间/权限",
+            "in": "query",
+            "name": "light",
+            "schema": {
+              "default": false,
               "type": "boolean"
             }
           }
