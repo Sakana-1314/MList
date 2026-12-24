@@ -24,9 +24,12 @@ import (
 // @Description 图片带 width/height，视频带 duration 与分辨率。MP4/MOV/MKV 与常见图片
 // @Description 直接读取文件头，无需转码；其他容器改由后台探测，此时响应的 meta_pending
 // @Description 为 true，稍后重新请求列表即可拿到。
+// @Description 每个可预览文件的内容指纹（thumb）需要读文件首尾，目录大时是主要开销；
+// @Description 不需要预览的场景（目录选择器等）传 digest=false 可完全跳过这部分读取。
 // @Tags     文件
 // @Produce  json
 // @Param    path query string false "目录的虚拟路径，省略时为根目录 /" default(/)
+// @Param    digest query boolean false "为 false 时不计算内容指纹（不需要缩略图时更快）" default(true)
 // @Success  200 {object} ListResponse "该目录下的条目列表"
 // @Failure  401 {object} ErrorResponse "未登录或会话已失效"
 // @Failure  404 {object} ErrorResponse "目录不存在"
@@ -34,7 +37,15 @@ import (
 // @Router   /fs/list [get]
 func (a *API) fsList(c *gin.Context) {
 	p := c.DefaultQuery("path", "/")
-	entries, writable, err := a.fs(c).List(p)
+	fsys := a.fs(c)
+	// Content fingerprints exist so the client can build thumbnail URLs. Callers
+	// that only need names (directory pickers, scripts) can skip the per-file reads.
+	if v := c.Query("digest"); v != "" {
+		if want, err := strconv.ParseBool(v); err == nil && !want {
+			fsys = fsys.WithoutDigests()
+		}
+	}
+	entries, writable, err := fsys.List(p)
 	if err != nil {
 		fail(c, err)
 		return
