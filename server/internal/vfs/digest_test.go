@@ -123,3 +123,36 @@ func TestListWithoutDigests(t *testing.T) {
 		t.Fatal("WithDigests did not fingerprint")
 	}
 }
+
+// A lightweight listing (directory pickers) must not read media headers either:
+// opening a file for its duration costs about as much as the fingerprint.
+func TestListWithoutMediaMeta(t *testing.T) {
+	e := newEnv(t)
+	e.write(filepath.Join(e.rw, "a.mp4"), "1234")
+
+	calls := 0
+	old := mediaMetaFill
+	mediaMetaFill = func(entries []Entry, reals []string, probe bool) { calls++ }
+	t.Cleanup(func() { mediaMetaFill = old })
+
+	// The protocol filesystem has media metadata off by default.
+	if _, _, err := e.fs.List("/rw"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("media meta filled %d times without WithMediaMeta", calls)
+	}
+	if _, _, err := e.fs.WithMediaMeta().List("/rw"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("media meta calls = %d, want 1", calls)
+	}
+	// WithoutMediaMeta overrides a previous WithMediaMeta on the same filesystem.
+	if _, _, err := e.fs.WithoutMediaMeta().List("/rw"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("WithoutMediaMeta still filled meta: calls = %d", calls)
+	}
+}

@@ -26,10 +26,12 @@ import (
 // @Description 为 true，稍后重新请求列表即可拿到。
 // @Description 每个可预览文件的内容指纹（thumb）需要读文件首尾，目录大时是主要开销；
 // @Description 不需要预览的场景（目录选择器等）传 digest=false 可完全跳过这部分读取。
+// @Description light=true 更进一步：指纹与媒体头都不读，只返回名称、大小、时间与权限。
 // @Tags     文件
 // @Produce  json
 // @Param    path query string false "目录的虚拟路径，省略时为根目录 /" default(/)
 // @Param    digest query boolean false "为 false 时不计算内容指纹（不需要缩略图时更快）" default(true)
+// @Param    light query boolean false "为 true 时不读任何文件内容：不算指纹、不读媒体头，只返回名称/大小/时间/权限" default(false)
 // @Success  200 {object} ListResponse "该目录下的条目列表"
 // @Failure  401 {object} ErrorResponse "未登录或会话已失效"
 // @Failure  404 {object} ErrorResponse "目录不存在"
@@ -38,9 +40,11 @@ import (
 func (a *API) fsList(c *gin.Context) {
 	p := c.DefaultQuery("path", "/")
 	fsys := a.fs(c)
-	// Content fingerprints exist so the client can build thumbnail URLs. Callers
-	// that only need names (directory pickers, scripts) can skip the per-file reads.
-	if v := c.Query("digest"); v != "" {
+	// Content fingerprints and media headers exist so the client can render a
+	// listing. Callers that only need names (directory pickers, scripts) skip them.
+	if truthy(c.Query("light")) {
+		fsys = fsys.WithoutDigests().WithoutMediaMeta()
+	} else if v := c.Query("digest"); v != "" {
 		if want, err := strconv.ParseBool(v); err == nil && !want {
 			fsys = fsys.WithoutDigests()
 		}

@@ -147,6 +147,15 @@ func (f *FS) WithDigests() *FS {
 	return f
 }
 
+// WithoutMediaMeta drops duration/resolution from listings. It exists for
+// callers that only need names and permissions (directory pickers): reading a
+// media header still opens the file, which on a cold disk costs about as much
+// as the fingerprint it accompanies.
+func (f *FS) WithoutMediaMeta() *FS {
+	f.mediaMeta = false
+	return f
+}
+
 // New builds the filesystem for a set of mounts. readOnly forces every mount read-only
 // (used for tokens / keys without the write scope).
 func New(mounts []store.Mount, readOnly bool, n Notifier) *FS {

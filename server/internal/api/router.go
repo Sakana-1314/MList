@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -204,6 +205,16 @@ type httpError struct {
 func (e *httpError) Error() string { return e.msg }
 
 func badRequest(msg string) error { return &httpError{http.StatusBadRequest, msg} }
+
+// truthy reports whether an optional boolean query parameter is set to true.
+// An empty or malformed value counts as false (the endpoint default).
+func truthy(v string) bool {
+	if v == "" {
+		return false
+	}
+	b, err := strconv.ParseBool(v)
+	return err == nil && b
+}
 
 func statusOf(err error) int {
 	var he *httpError

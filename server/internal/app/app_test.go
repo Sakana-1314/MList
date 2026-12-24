@@ -1920,3 +1920,61 @@ func TestDirSizesInListings(t *testing.T) {
 		t.Fatalf("sub after upload = %v, want 18", got)
 	}
 }
+
+// The directory pickers ask for names only: light=1 must return neither a
+// fingerprint nor media metadata, i.e. read no file content at all.
+func TestLightListingSkipsContent(t *testing.T) {
+	e := newEnv(t)
+	alice := e.alice()
+
+	// A real JPEG so the header path can report its pixel size.
+	img := image.NewRGBA(image.Rect(0, 0, 32, 18))
+	for x := 0; x < 32; x++ {
+		for y := 0; y < 18; y++ {
+			img.Set(x, y, color.White)
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(e.ro, "pic.jpg"), buf.String())
+
+	type item struct {
+		Name  string `json:"name"`
+		Thumb string `json:"thumb"`
+		Width int    `json:"width"`
+	}
+	listOf := func(query string) item {
+		t.Helper()
+		rec := e.do("GET", "/api/v1/fs/list?path="+q("/只读")+query, alice, nil)
+		expect(t, rec, 200)
+		var l struct {
+			Entries []item `json:"entries"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &l); err != nil {
+			t.Fatal(err)
+		}
+		for _, en := range l.Entries {
+			if en.Name == "pic.jpg" {
+				return en
+			}
+		}
+		t.Fatal("pic.jpg missing from the listing")
+		return item{}
+	}
+
+	full := listOf("")
+	if full.Thumb == "" || full.Width != 32 {
+		t.Fatalf("default listing = %+v", full)
+	}
+	light := listOf("&light=1")
+	if light.Thumb != "" || light.Width != 0 {
+		t.Fatalf("light listing = %+v", light)
+	}
+	// digest=false only drops the fingerprint; duration/resolution stay.
+	noThumb := listOf("&digest=false")
+	if noThumb.Thumb != "" || noThumb.Width != 32 {
+		t.Fatalf("digest=false listing = %+v", noThumb)
+	}
+}
