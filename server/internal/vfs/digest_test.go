@@ -77,3 +77,49 @@ func TestListFillsDigests(t *testing.T) {
 		}
 	}
 }
+
+// Protocol servers (WebDAV/S3) and pickers never render previews, so a listing
+// built for them must not read any file for a fingerprint.
+func TestListWithoutDigests(t *testing.T) {
+	e := newEnv(t)
+	e.write(filepath.Join(e.rw, "a.mp4"), "content")
+
+	oldFP, oldAvail, oldDigest := Fingerprint, FFmpegAvailable, OnDigest
+	FFmpegAvailable = true
+	calls := 0
+	Fingerprint = func(real string, size int64, mtime time.Time) (string, error) {
+		calls++
+		return "d", nil
+	}
+	OnDigest = func(digest, real string, size int64, mtime time.Time) { calls++ }
+	t.Cleanup(func() { Fingerprint, FFmpegAvailable, OnDigest = oldFP, oldAvail, oldDigest })
+
+	entries, _, err := e.fs.WithoutDigests().List("/rw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("fingerprinted %d times, want 0", calls)
+	}
+	for _, en := range entries {
+		if en.Thumb != "" {
+			t.Fatalf("%s got a thumb without digests: %q", en.Name, en.Thumb)
+		}
+	}
+
+	// Stat must skip it as well.
+	if _, err := e.fs.Stat("/rw/a.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("Stat fingerprinted %d times, want 0", calls)
+	}
+
+	// The UI filesystem still fingerprints (WithDigests restores the default).
+	if _, _, err := e.fs.WithDigests().List("/rw"); err != nil {
+		t.Fatal(err)
+	}
+	if calls == 0 {
+		t.Fatal("WithDigests did not fingerprint")
+	}
+}

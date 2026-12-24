@@ -37,7 +37,8 @@ const expandedKeys = ref<string[]>([])
 const writableMap = new Map<string, boolean>()
 
 async function loadChildren(path: string, depth: number): Promise<DirNode[]> {
-  const r = await fsApi.list(path)
+  // 选择器只要目录名：不请求内容指纹，避免为大目录读一遍文件
+  const r = await fsApi.list(path, { digest: false })
   return r.entries
     .filter((e) => e.is_dir)
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))

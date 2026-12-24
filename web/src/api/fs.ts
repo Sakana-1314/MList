@@ -23,8 +23,16 @@ function cacheVersion(e: Pick<Entry, 'size' | 'mod_time'>): string {
 }
 
 export const fsApi = {
-  async list(path: string, opts?: RequestOptions): Promise<ListResponse> {
-    const r = await http.get<ListResponse>('/fs/list', { ...opts, query: { path } })
+  /**
+   * 列出目录。digest 为 false 时不请求内容指纹（缩略图 URL 需要它），
+   * 目录选择器这类只关心名称与权限的场景可以省掉每个文件的内容读取。
+   */
+  async list(path: string, opts: RequestOptions & { digest?: boolean } = {}): Promise<ListResponse> {
+    const { digest = true, ...rest } = opts
+    const r = await http.get<ListResponse>('/fs/list', {
+      ...rest,
+      query: { path, digest: digest ? undefined : 0 },
+    })
     return {
       path: r.path ?? path,
       writable: !!r.writable,

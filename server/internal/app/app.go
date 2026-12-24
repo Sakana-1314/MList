@@ -114,13 +114,15 @@ func New(cfg *config.Config, version string) (*App, error) {
 }
 
 func (a *App) newFS(p *auth.Principal) *vfs.FS {
-	return vfs.New(p.User.Mounts, p.ReadOnly, a.search)
+	// WebDAV and S3 never render previews: computing a content fingerprint for
+	// every file they list is pure I/O waste.
+	return vfs.New(p.User.Mounts, p.ReadOnly, a.search).WithoutDigests()
 }
 
 // newUIFS is the filesystem used by the web UI and the REST API: unlike the
-// protocol servers it includes duration/resolution in listings.
+// protocol servers it includes duration/resolution and preview fingerprints.
 func (a *App) newUIFS(p *auth.Principal) *vfs.FS {
-	return a.newFS(p).WithMediaMeta()
+	return a.newFS(p).WithMediaMeta().WithDigests()
 }
 
 // metaPersistence adapts the SQLite store to media.MetaPersistence. The two

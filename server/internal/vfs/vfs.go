@@ -113,6 +113,11 @@ type FS struct {
 	readOnly  bool
 	notify    Notifier
 	mediaMeta bool
+	// noDigest disables content fingerprints in listings and stats. Fingerprints
+	// (and the thumbnails they identify) are only useful where previews are
+	// rendered; every other consumer would just read every file for an id it
+	// never uses.
+	noDigest bool
 }
 
 // WithMediaMeta makes listings and stats include duration/resolution. It is
@@ -121,6 +126,24 @@ type FS struct {
 // machine-driven) do not.
 func (f *FS) WithMediaMeta() *FS {
 	f.mediaMeta = true
+	return f
+}
+
+// WithoutDigests drops content fingerprints from listings and stats. WebDAV and
+// S3 clients (and the folder pickers) never render a preview, so reading the
+// head and tail of every file to compute an id is pure waste — on a spinning
+// disk that is the difference between a ~30 ms and a ~4 s listing of a
+// 500-file folder, and it is the bulk of the I/O a big library sees.
+func (f *FS) WithoutDigests() *FS {
+	f.noDigest = true
+	return f
+}
+
+// WithDigests re-enables content fingerprints (the default). It exists so a
+// derived filesystem (the web UI one) can turn them back on after the protocol
+// filesystem it is built from disabled them.
+func (f *FS) WithDigests() *FS {
+	f.noDigest = false
 	return f
 }
 
@@ -466,7 +489,7 @@ func (f *FS) Stat(vpath string) (*Entry, error) {
 		e := f.rootEntry(l.Root)
 		return &e, nil
 	}
-	e := NewEntry(l.VPath, l.Real, fi, l.Root.Writable)
+	e := newEntry(l.VPath, l.Real, fi, l.Root.Writable, !f.noDigest)
 	if !f.mediaMeta {
 		return &e, nil
 	}
@@ -526,8 +549,11 @@ func (f *FS) list(vpath string, withMeta bool) ([]Entry, bool, error) {
 	}
 	// Fingerprints are computed for the whole directory at once: they are the
 	// expensive part of a listing (a content read per previewable file) and are
-	// independent, so they can overlap.
-	fillListingDigests(out, reals)
+	// independent, so they can overlap. Protocol servers and pickers never render
+	// previews, so they skip this entirely.
+	if !f.noDigest {
+		fillListingDigests(out, reals)
+	}
 	if withMeta {
 		FillMediaMeta(out, reals, true)
 	}

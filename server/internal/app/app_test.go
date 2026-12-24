@@ -902,6 +902,49 @@ func TestRawVideoCacheHeaders(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 
+// A listing that will not render previews can skip the content fingerprints:
+// directory pickers only need names and permissions.
+func TestListSkipsDigestsOnRequest(t *testing.T) {
+	e := newEnv(t)
+	alice := e.alice()
+	writeFile(t, filepath.Join(e.ro, "pic.jpg"), "not-a-real-jpeg")
+
+	type listing struct {
+		Entries []struct {
+			Name  string `json:"name"`
+			Thumb string `json:"thumb"`
+		} `json:"entries"`
+	}
+	thumbOf := func(query string) string {
+		t.Helper()
+		rec := e.do("GET", "/api/v1/fs/list?path="+q("/只读")+query, alice, nil)
+		expect(t, rec, 200)
+		var l listing
+		if err := json.Unmarshal(rec.Body.Bytes(), &l); err != nil {
+			t.Fatal(err)
+		}
+		for _, en := range l.Entries {
+			if en.Name == "pic.jpg" {
+				return en.Thumb
+			}
+		}
+		t.Fatal("pic.jpg missing from the listing")
+		return ""
+	}
+
+	if thumbOf("") == "" {
+		t.Fatal("a default listing must carry the fingerprint previews need")
+	}
+	for _, d := range []string{"&digest=0", "&digest=false"} {
+		if got := thumbOf(d); got != "" {
+			t.Fatalf("digest%s still fingerprinted: %q", d, got)
+		}
+	}
+	if thumbOf("&digest=1") == "" {
+		t.Fatal("digest=1 must keep the fingerprint")
+	}
+}
+
 func TestAPITokens(t *testing.T) {
 	e := newEnv(t)
 	alice := e.alice()
