@@ -78,6 +78,7 @@ func probeError(c *gin.Context, err error) error {
 // @Description transcode_codecs 列出服务器可以转码输出的视频编码（只有 h265，为空表示该服务器不能转码）。
 // @Description cdn_cache 是该文件在 CDN 各边缘节点的缓存状态，取自 Cloudflare 响应的 cf-cache-status 与 Age
 // @Description 响应头（HEAD 探测，不会让缓存变热）；未配置 CDN 或不是视频时 enabled 为 false。
+// @Description 探测结果在服务端复用 30 秒，避免每次打开视频都去探测各边缘节点。
 // @Tags     媒体
 // @Produce  json
 // @Param    path query string true "媒体文件的虚拟路径"
@@ -112,7 +113,7 @@ func (a *API) mediaInfo(c *gin.Context) {
 	var cache cdn.FileCacheStatus
 	if vfs.KindOf(vp, false) == vfs.KindVideo && a.CDN != nil {
 		pctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
-		cache = a.CDN.FileCacheStatus(pctx, vp, fi.Name(), fi.Size(), fi.ModTime())
+		cache = a.CDN.FileCacheStatusCached(pctx, vp, fi.Name(), fi.Size(), fi.ModTime())
 		cancel()
 	}
 	c.JSON(http.StatusOK, MediaInfoResponse{MediaInfo: out, TranscodeCodecs: a.Media.Codecs(), CDNCache: cache})
