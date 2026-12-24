@@ -180,6 +180,63 @@ func (s *Service) FileCacheStatus(ctx context.Context, vpath, name string, size 
 	return st
 }
 
+// FileCacheStatusCached reuses a probe made within the last few seconds. The
+// media info endpoint is asked for on every video open, and one probe costs a
+// HEAD round trip per edge node (about half a second with two nodes), while the
+// answer only changes when an object is warmed or evicted.
+func (s *Service) FileCacheStatusCached(ctx context.Context, vpath, name string, size int64, mtime time.Time) FileCacheStatus {
+	key := Version(size, mtime) + "\x00" + vpath
+	if st, ok := s.statusCached(key); ok {
+		return st
+	}
+	st := s.FileCacheStatus(ctx, vpath, name, size, mtime)
+	if st.Enabled {
+		s.storeStatus(key, st)
+	}
+	return st
+}
+
+const (
+	// fileCacheStatusTTL is how long a per-file probe is reused.
+	fileCacheStatusTTL = 30 * time.Second
+	// fileCacheStatusMax bounds the probe cache.
+	fileCacheStatusMax = 512
+)
+
+type cachedStatus struct {
+	st FileCacheStatus
+	at time.Time
+}
+
+func (s *Service) statusCached(key string) (FileCacheStatus, bool) {
+	s.statusMu.Lock()
+	defer s.statusMu.Unlock()
+	c, ok := s.statusCache[key]
+	if !ok || time.Since(c.at) >= fileCacheStatusTTL {
+		return FileCacheStatus{}, false
+	}
+	return c.st, true
+}
+
+func (s *Service) storeStatus(key string, st FileCacheStatus) {
+	s.statusMu.Lock()
+	defer s.statusMu.Unlock()
+	if s.statusCache == nil {
+		s.statusCache = make(map[string]cachedStatus, fileCacheStatusMax)
+	}
+	if len(s.statusCache) >= fileCacheStatusMax {
+		for k, c := range s.statusCache {
+			if time.Since(c.at) >= fileCacheStatusTTL {
+				delete(s.statusCache, k)
+			}
+		}
+		if len(s.statusCache) >= fileCacheStatusMax {
+			s.statusCache = make(map[string]cachedStatus, fileCacheStatusMax)
+		}
+	}
+	s.statusCache[key] = cachedStatus{st: st, at: time.Now()}
+}
+
 // Status is the admin view of the warmer.
 //
 // @Description CDN 缓存预热状态
@@ -233,6 +290,11 @@ type Service struct {
 	nodes      map[string]*NodeStatus
 	clients    map[string]*http.Client
 	plain      *http.Client
+
+	// statusCache keeps recent per-file probe results, so opening the same video
+	// twice does not re-probe every edge node. Guarded by statusMu.
+	statusMu    sync.Mutex
+	statusCache map[string]cachedStatus
 }
 
 const (

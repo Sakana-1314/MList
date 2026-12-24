@@ -43,6 +43,7 @@ type fakeEdge struct {
 	mu        sync.Mutex
 	cached    map[string]bool
 	getCalls  int32
+	headCalls int32
 	dynamic   bool
 	lastPath  string
 	lastQuery string
@@ -54,7 +55,9 @@ func (f *fakeEdge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	key := r.URL.Path + "?" + r.URL.RawQuery
-	if r.Method == http.MethodGet {
+	if r.Method == http.MethodHead {
+		atomic.AddInt32(&f.headCalls, 1)
+	} else if r.Method == http.MethodGet {
 		atomic.AddInt32(&f.getCalls, 1)
 		f.lastPath = r.URL.Path
 		f.lastQuery = r.URL.RawQuery
@@ -173,6 +176,31 @@ func TestFileCacheStatus(t *testing.T) {
 	}
 	if st.Domain == "" || st.URL == "" {
 		t.Fatalf("status lacks domain/url: %+v", st)
+	}
+}
+
+// The media info endpoint asks for the edge-cache state on every video open; a
+// probe made within the TTL must not hit the edge again, and a new content
+// version must be probed.
+func TestFileCacheStatusCached(t *testing.T) {
+	svc, edge, _ := newWarmTest(t)
+	vp, name := "/bucket/movie.mkv", "movie.mkv"
+	size, mtime := int64(len("video-bytes")), time.Unix(1700000000, 0)
+
+	before := atomic.LoadInt32(&edge.headCalls)
+	first := svc.FileCacheStatusCached(context.Background(), vp, name, size, mtime)
+	second := svc.FileCacheStatusCached(context.Background(), vp, name, size, mtime)
+	if got := atomic.LoadInt32(&edge.headCalls) - before; got != 1 {
+		t.Fatalf("edge probed %d times for two calls, want 1", got)
+	}
+	if len(first.Nodes) != len(second.Nodes) || first.Nodes[0].Status != second.Nodes[0].Status {
+		t.Fatalf("cached answer differs:\n%+v\n%+v", first, second)
+	}
+
+	// A different content version is a different object for the CDN.
+	svc.FileCacheStatusCached(context.Background(), vp, name, size+1, mtime)
+	if got := atomic.LoadInt32(&edge.headCalls) - before; got != 2 {
+		t.Fatalf("edge probed %d times after a version change, want 2", got)
 	}
 }
 
