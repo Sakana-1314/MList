@@ -799,10 +799,14 @@ func (x *Indexer) Search(fsys *vfs.FS, within, query, kind string, limit int) Re
 
 	hits := *global
 	sort.Slice(hits, func(i, j int) bool { return better(hits[i], hits[j]) })
-	entries := make([]vfs.Entry, 0, len(hits))
-	reals := make([]string, 0, len(hits))
-	var metas []Result
-	for _, h := range hits {
+	entries := make([]vfs.Entry, len(hits))
+	reals := make([]string, len(hits))
+	metas := make([]Result, len(hits))
+	// Each hit's thumb needs the file's content fingerprint, i.e. a read of its
+	// head and tail. That used to be serialised over every result, which made a
+	// search over a large library slow; the reads are independent, so overlap them.
+	fill := func(i int) {
+		h := hits[i]
 		it := &h.ri.items[h.idx]
 		vp := h.sc.virtualDir(h.ri.dirs[it.dir]) + it.name
 		pos := matchPositions(it, pats)
@@ -817,14 +821,31 @@ func (x *Indexer) Search(fsys *vfs.FS, within, query, kind string, limit int) Re
 		} else {
 			size = -1
 		}
-		e := vfs.Entry{
+		entries[i] = vfs.Entry{
 			Name: it.name, Path: vp, IsDir: it.isDir, Size: size, ModTime: time.Unix(it.mtime, 0),
 			Mime: vfs.MimeOf(it.name, it.isDir), Kind: kinds[it.kind], Writable: h.sc.mount.Writable,
 			Thumb: digest,
 		}
-		entries = append(entries, e)
-		reals = append(reals, real)
-		metas = append(metas, Result{Score: h.score, Matches: pos})
+		reals[i] = real
+		metas[i] = Result{Score: h.score, Matches: pos}
+	}
+	if workers := min(8, len(hits)); workers > 0 {
+		jobs := make(chan int)
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					fill(i)
+				}
+			}()
+		}
+		for i := range hits {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
 	}
 	// Search results never refresh on their own, so only cached metadata is
 	// used here; nothing is queued for probing.

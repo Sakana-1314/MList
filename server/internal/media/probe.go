@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"os/exec"
 	"strconv"
@@ -36,6 +37,9 @@ type Service struct {
 	probeOrder []string
 
 	fpMemo *fingerprintMemo
+	fpStop chan struct{} // closed by Close to stop the memo saver
+	fpOnce sync.Once
+	fpWg   sync.WaitGroup
 
 	// Listing metadata (duration/resolution). See meta.go.
 	metaPersistence MetaPersistence
@@ -62,7 +66,7 @@ func New(ffmpegBin, ffprobeBin string, c *cache.Manager, ts config.TranscodeSett
 		probeCache: map[string]*MediaInfo{}, fpMemo: newFingerprintMemo(),
 		metaMemo: map[string]MetaRecord{}, metaQueued: map[string]bool{},
 		metaQueue: make(chan metaJob, metaProbeQueue), metaSaveCh: make(chan []MetaRecord, 64),
-		metaStop: make(chan struct{})}
+		metaStop: make(chan struct{}), fpStop: make(chan struct{})}
 	if p, err := exec.LookPath(ffmpegBin); err == nil {
 		s.ffmpeg = p
 	}
@@ -73,6 +77,7 @@ func New(ffmpegBin, ffprobeBin string, c *cache.Manager, ts config.TranscodeSett
 	s.hlsIdx = newHLSIndex(s.hlsWarmIndexPath())
 	s.hls = newHLSManager(s)
 	s.startMetaWorkers()
+	s.startFingerprintSaver()
 	c.IsActive = s.hls.isActive
 	c.OnEvict = s.hls.forget
 	return s
@@ -84,6 +89,11 @@ func (s *Service) HasFFmpeg() bool { return s.hasFFmpeg }
 func (s *Service) Close() {
 	s.hls.closeAll()
 	s.stopMeta()
+	s.fpOnce.Do(func() { close(s.fpStop) })
+	s.fpWg.Wait()
+	if err := s.fpMemo.save(); err != nil {
+		slog.Warn("media: 保存指纹缓存失败", "err", err)
+	}
 }
 
 // VideoStream 是视频轨道信息。

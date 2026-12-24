@@ -3,9 +3,12 @@ package media
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -24,10 +27,12 @@ const (
 	fingerprintSmall = 1 << 20 // 1 MiB
 	// fingerprintChunk is how much of the head and tail a large file contributes.
 	fingerprintChunk = 64 << 10 // 64 KiB
-	// fingerprintMemoMax bounds the in-memory fingerprint cache. Directory
-	// listings fingerprint every previewable file, so this is sized for a
-	// large folder being re-listed repeatedly rather than a single request.
-	fingerprintMemoMax = 4096
+	// fingerprintMemoMax bounds the memo. Directory listings fingerprint every
+	// previewable file, so a large library fills this quickly; entries beyond the
+	// bound are evicted oldest-first. On disk that is roughly 30 MB of JSON.
+	fingerprintMemoMax = 200000
+	// fingerprintSaveInterval is how often the memo is flushed to disk.
+	fingerprintSaveInterval = 5 * time.Minute
 )
 
 func hashChunks(h io.Writer, f *os.File, size int64) error {
@@ -71,16 +76,36 @@ func fileFingerprint(real string, size int64) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// Service fingerprint memo. It only avoids re-reading file heads; it never
-// changes the cache identity, so entries stay valid across restarts and copies.
+// fingerprintMemo records the fingerprint of a file so the same head/tail is
+// not read again on the next listing.
+//
+// It is also persisted to disk: keeping it only in memory meant that every
+// restart (and every eviction beyond the previous 4096-entry cap) made the
+// first visit to a large media folder read every file again — about 4 seconds
+// for a 533-image folder on a spinning disk. Loading it back at startup is a
+// few hundred milliseconds.
 type fingerprintMemo struct {
 	mu    sync.Mutex
 	items map[string]string
 	order []string
+	// path is the JSON file holding the memo across restarts ("" = memory only).
+	path  string
+	dirty bool
 }
 
 func newFingerprintMemo() *fingerprintMemo {
 	return &fingerprintMemo{items: map[string]string{}}
+}
+
+// setPath points the memo at a persisted file and loads what is already there.
+func (m *fingerprintMemo) setPath(path string) {
+	if path == "" {
+		return
+	}
+	m.mu.Lock()
+	m.path = path
+	m.mu.Unlock()
+	m.load(path)
 }
 
 func (m *fingerprintMemo) get(key string) (string, bool) {
@@ -98,9 +123,80 @@ func (m *fingerprintMemo) put(key, value string) {
 	}
 	m.items[key] = value
 	m.order = append(m.order, key)
+	m.dirty = true
 	if len(m.order) > fingerprintMemoMax {
-		delete(m.items, m.order[0])
-		m.order = m.order[1:]
+		evict := len(m.order) - fingerprintMemoMax
+		for _, k := range m.order[:evict] {
+			delete(m.items, k)
+		}
+		m.order = append([]string(nil), m.order[evict:]...)
+	}
+}
+
+// save writes the memo to its file. It is a no-op when nothing changed (or when
+// no path is configured), so the periodic flush is cheap.
+func (m *fingerprintMemo) save() error {
+	m.mu.Lock()
+	if m.path == "" || !m.dirty {
+		m.mu.Unlock()
+		return nil
+	}
+	items := make(map[string]string, len(m.items))
+	for k, v := range m.items {
+		items[k] = v
+	}
+	path := m.path
+	m.dirty = false
+	m.mu.Unlock()
+
+	b, err := json.Marshal(struct {
+		Version int               `json:"version"`
+		Items   map[string]string `json:"items"`
+	}{Version: 1, Items: items})
+	if err != nil {
+		return err
+	}
+	if dir := filepath.Dir(path); dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// load reads the persisted memo. A missing or corrupt file just means starting
+// empty: the digests are always recomputable from the files themselves.
+func (m *fingerprintMemo) load(path string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var f struct {
+		Items map[string]string `json:"items"`
+	}
+	if json.Unmarshal(b, &f) != nil || len(f.Items) == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.path != path {
+		return
+	}
+	m.items = f.Items
+	m.order = make([]string, 0, len(f.Items))
+	for k := range f.Items {
+		m.order = append(m.order, k)
+	}
+	if len(m.order) > fingerprintMemoMax {
+		evict := len(m.order) - fingerprintMemoMax
+		for _, k := range m.order[:evict] {
+			delete(m.items, k)
+		}
+		m.order = append([]string(nil), m.order[evict:]...)
 	}
 }
 
@@ -118,4 +214,28 @@ func (s *Service) Fingerprint(real string, size int64, mtime time.Time) (string,
 	}
 	s.fpMemo.put(memoKey, v)
 	return v, nil
+}
+
+// SetFingerprintState persists the fingerprint memo in path. Call before
+// serving; an empty path keeps the memo in memory only.
+func (s *Service) SetFingerprintState(path string) { s.fpMemo.setPath(path) }
+
+// startFingerprintSaver flushes the memo periodically and once more on Close.
+func (s *Service) startFingerprintSaver() {
+	s.fpWg.Add(1)
+	go func() {
+		defer s.fpWg.Done()
+		t := time.NewTicker(fingerprintSaveInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-s.fpStop:
+				return
+			case <-t.C:
+				if err := s.fpMemo.save(); err != nil {
+					slog.Warn("media: 保存指纹缓存失败", "err", err)
+				}
+			}
+		}
+	}()
 }

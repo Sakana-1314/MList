@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -76,6 +77,9 @@ func New(cfg *config.Config, version string) (*App, error) {
 	// Directory listings and search results carry a content digest instead of a
 	// path, so previews never have to expose where a file lives.
 	vfs.Fingerprint = a.media.Fingerprint
+	// Persist the fingerprint memo: re-listing a large media folder otherwise
+	// reads every file again just to rebuild the content digests after a restart.
+	a.media.SetFingerprintState(filepath.Join(cfg.DataDir, "fingerprints.json"))
 	// Listings show duration/resolution; the media service keeps them in memory
 	// and in SQLite (keyed by content digest, so a rename keeps them).
 	a.media.SetMetaPersistence(metaPersistence{st: st})
