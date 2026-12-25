@@ -216,9 +216,7 @@ func TestMediaInfoCDNCache(t *testing.T) {
 		"-pix_fmt", "yuv420p", clip).CombinedOutput(); err != nil {
 		t.Skipf("ffmpeg: %v %s", err, out)
 	}
-	rec := e.do("GET", "/api/v1/media/info?path="+q("/可写/clip.mp4"), alice, nil)
-	expect(t, rec, 200)
-	cc := decode[struct {
+	type mediaInfoResp struct {
 		CDNCache struct {
 			Enabled bool   `json:"enabled"`
 			Domain  string `json:"domain"`
@@ -230,7 +228,19 @@ func TestMediaInfoCDNCache(t *testing.T) {
 				Status  string `json:"status"`
 			} `json:"nodes"`
 		} `json:"cdn_cache"`
-	}](t, rec).CDNCache
+	}
+
+	// Probing every edge is slow, so it is opt-in: the default response must not
+	// carry a cache status at all.
+	rec := e.do("GET", "/api/v1/media/info?path="+q("/可写/clip.mp4"), alice, nil)
+	expect(t, rec, 200)
+	if cc := decode[mediaInfoResp](t, rec).CDNCache; cc.Enabled || len(cc.Nodes) != 0 {
+		t.Fatalf("media info probed the CDN without being asked: %+v", cc)
+	}
+
+	rec = e.do("GET", "/api/v1/media/info?path="+q("/可写/clip.mp4")+"&cdn=1", alice, nil)
+	expect(t, rec, 200)
+	cc := decode[mediaInfoResp](t, rec).CDNCache
 	if !cc.Enabled || cc.Domain != edge.URL || cc.Cached {
 		t.Fatalf("cdn_cache = %+v", cc)
 	}

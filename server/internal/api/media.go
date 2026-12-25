@@ -78,10 +78,12 @@ func probeError(c *gin.Context, err error) error {
 // @Description transcode_codecs 列出服务器可以转码输出的视频编码（只有 h265，为空表示该服务器不能转码）。
 // @Description cdn_cache 是该文件在 CDN 各边缘节点的缓存状态，取自 Cloudflare 响应的 cf-cache-status 与 Age
 // @Description 响应头（HEAD 探测，不会让缓存变热）；未配置 CDN 或不是视频时 enabled 为 false。
-// @Description 探测结果在服务端复用 30 秒，避免每次打开视频都去探测各边缘节点。
+// @Description 探测需要向外网请求每个边缘节点（本机实测单个节点可达数秒），因此默认不做；
+// @Description 传 cdn=true 才返回它（播放器只在用户打开「媒体信息」时请求）。结果在服务端复用 30 秒。
 // @Tags     媒体
 // @Produce  json
 // @Param    path query string true "媒体文件的虚拟路径"
+// @Param    cdn query boolean false "为 true 时探测各 CDN 边缘节点的缓存状态（较慢，默认不探测）" default(false)
 // @Success  200 {object} MediaInfoResponse "探测到的媒体信息（含视频/音频/字幕轨道）、可用转码编码与 CDN 缓存状态"
 // @Failure  401 {object} ErrorResponse "未登录或会话已失效"
 // @Failure  404 {object} ErrorResponse "文件不存在"
@@ -111,7 +113,9 @@ func (a *API) mediaInfo(c *gin.Context) {
 	// The CDN probe must never make the info call slow: bound it and report
 	// whatever the nodes answered in time.
 	var cache cdn.FileCacheStatus
-	if vfs.KindOf(vp, false) == vfs.KindVideo && a.CDN != nil {
+	// Probing dials out to every edge node, which is far slower than ffprobe and is
+	// only used by the "media info" panel — so it is opt-in.
+	if vfs.KindOf(vp, false) == vfs.KindVideo && a.CDN != nil && truthy(c.Query("cdn")) {
 		pctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 		cache = a.CDN.FileCacheStatusCached(pctx, vp, fi.Name(), fi.Size(), fi.ModTime())
 		cancel()

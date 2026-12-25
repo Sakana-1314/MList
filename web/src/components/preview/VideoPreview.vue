@@ -4,7 +4,7 @@ import { NAlert, NButton, NIcon, NSelect, NSpin, useMessage, type SelectOption }
 import { InformationCircleOutline } from '@vicons/ionicons5'
 import type HlsType from 'hls.js'
 import type { CDNCacheNode, Entry, MediaInfo, Quality } from '@/api/types'
-import { fsApi } from '@/api/fs'
+import { fsApi, sameOriginAs } from '@/api/fs'
 import { mediaApi } from '@/api/media'
 import { buildUrl, withToken } from '@/api/http'
 import { getToken } from '@/api/token'
@@ -29,6 +29,9 @@ const audioTrack = ref(0)
 const subtitleIdx = ref(-1)
 const error = ref('')
 const showInfo = ref(false)
+/** CDN 缓存状态是「按需探测」的：打开媒体信息面板时才去查 */
+const cdnLoading = ref(false)
+let cdnLoaded = false
 /** 播放状态文案：准备转码 / 缓冲中 / 正在重试；空串表示正常播放 */
 const status = ref('')
 
@@ -144,6 +147,26 @@ function formatAge(sec: number): string {
   return `${Math.floor(sec / 86400)} 天`
 }
 
+/** 打开媒体信息面板时才探测 CDN 缓存状态（很慢，不能放在播放路径上） */
+async function loadCdnCache(): Promise<void> {
+  if (cdnLoaded || !info.value || !props.entry.cdn_url) return
+  cdnLoaded = true
+  cdnLoading.value = true
+  try {
+    const m = await mediaApi.info(props.entry.path, { silent: true, cdn: true })
+    if (!disposed) info.value = m
+  } catch {
+    /* 探测失败不影响播放 */
+  } finally {
+    cdnLoading.value = false
+  }
+}
+
+function toggleInfo(): void {
+  showInfo.value = !showInfo.value
+  if (showInfo.value) void loadCdnCache()
+}
+
 const transcoding = computed(() => mode.value !== 'direct' || audioTrack.value !== 0)
 
 const audioOptions = computed<SelectOption[]>(() =>
@@ -257,9 +280,9 @@ async function apply(startAt = 0, recreating = false): Promise<void> {
       return
     }
     session.value = r.id
-    // 有 CDN 时走永久签名的播放列表：分片地址自带签名并允许公开缓存，
-    // 播放器命中的是边缘节点上的转码产物（未生成的由源站按需补齐）。
-    const playlist = r.cdn_playlist || buildUrl(r.playlist)
+    // 页面就在 CDN 域名下时走永久签名的播放列表（分片自带签名、边缘可缓存）；
+    // 局域网/其它入口仍用同源地址——经公网绕一圈每个分片要多等好几秒。
+    const playlist = r.cdn_playlist && sameOriginAs(r.cdn_playlist) ? r.cdn_playlist : buildUrl(r.playlist)
     const { default: Hls } = await import('hls.js')
     if (seq !== applySeq || disposed) return
     if (Hls.isSupported()) {
@@ -444,7 +467,7 @@ function onVideoError(): void {
       return
     }
     // 2) 多次失败后 CDN 视为不可达，回退到同源直连再试一次
-    if (props.entry.cdn_url && !cdnFallbackTried) {
+    if (props.entry.cdn_url && sameOriginAs(props.entry.cdn_url) && !cdnFallbackTried) {
       cdnFallbackTried = true
       directSrc = fsApi.rawUrl(props.entry.path)
       const t = currentTime()
@@ -659,7 +682,10 @@ onBeforeUnmount(() => {
           @load="onTrackLoad"
         />
       </video>
-      <div v-if="status" class="overlay"><n-spin /><span>{{ status }}</span></div>
+      <!-- 只保留一条小提示：缓冲/转码进度由浏览器原生播放器自己显示，不再盖一层遮罩 -->
+      <transition name="fade">
+        <div v-if="status" class="status-chip"><n-spin :size="14" /><span>{{ status }}</span></div>
+      </transition>
 
       <!-- 媒体信息：半透明浮窗，悬在画面上，不再占下方一行 -->
       <transition name="fade">
@@ -678,7 +704,8 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="info.subtitles.length"><span>字幕</span>{{ info.subtitles.length }} 条</div>
             <div><span>直连</span>{{ info.direct_play ? '浏览器可直接播放' : '需要转码' }}</div>
-            <div v-if="info.cdn_cache?.enabled">
+            <div v-if="cdnLoading"><span>缓存状态</span>查询中…</div>
+            <div v-else-if="info.cdn_cache?.enabled">
               <span>缓存状态</span>{{ cdnCacheSummary }}
             </div>
             <template v-if="info.cdn_cache?.enabled">
@@ -729,7 +756,7 @@ onBeforeUnmount(() => {
         :consistent-menu-width="false"
       />
       <span class="spacer" />
-      <a class="info-toggle" :class="{ on: showInfo }" @click="showInfo = !showInfo">
+      <a class="info-toggle" :class="{ on: showInfo }" @click="toggleInfo">
         <n-icon :component="InformationCircleOutline" /> 媒体信息
       </a>
     </div>
@@ -770,15 +797,26 @@ onBeforeUnmount(() => {
   border-radius: 6px;
   outline: none;
 }
-.overlay {
+/* 状态提示：顶部居中的小胶囊，不遮挡画面，也不与原生播放器的缓冲指示重复 */
+.status-chip {
   position: absolute;
-  inset: 0;
-  display: flex;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 10px;
-  color: rgba(255, 255, 255, 0.85);
-  background: rgba(0, 0, 0, 0.35);
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(12, 12, 14, 0.55);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: nowrap;
   pointer-events: none;
 }
 .controls {
