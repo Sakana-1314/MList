@@ -42,8 +42,8 @@ src/
                 以及按 tag 划分的 auth / fs / media / tokens / system / admin 模块
   stores/       Pinia：auth（会话）、prefs（主题/视图偏好，localStorage）、uploads（上传队列，XHR 进度、并发 3）
   router/       路由与守卫（未登录跳转 /login?redirect=…，管理员路由校验，页面标题）
-  layouts/      MainLayout：可折叠侧栏（窄屏为抽屉）、顶部标签栏（AppTabs，标签页 keep-alive）、搜索入口、
-                主题切换、用户菜单（账号设置 / 退出）
+  layouts/      MainLayout：可折叠侧栏（窄屏为抽屉，底部 UserMenu 含外观 / 账号设置 / 退出）、
+                顶部标签栏（AppTabs，标签页 keep-alive，版式对齐「电气无忧」）
   views/        Files / Search / Mount / Settings(+tabs: 外观 / 访问令牌 / S3 密钥) / ApiDocs(内嵌 Apifox) /
                 admin(Users, System) / Login / NotFound
   components/
