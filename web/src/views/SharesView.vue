@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, onMounted, ref } from 'vue'
+import { computed, h, onActivated, onMounted, ref } from 'vue'
 import {
   NButton,
   NCard,
@@ -44,6 +44,22 @@ async function load(): Promise<void> {
   }
 }
 onMounted(load)
+
+// 分享可能在「文件」标签页里新建：切回本页时静默刷新一次列表，避免看到过期数据。
+// 首次激活跟随 onMounted，不重复请求。
+let activatedOnce = false
+onActivated(() => {
+  if (!activatedOnce) {
+    activatedOnce = true
+    return
+  }
+  void sharesApi
+    .list()
+    .then((list) => (shares.value = list))
+    .catch(() => {
+      /* 保持现有列表，错误已由 http 层提示 */
+    })
+})
 
 async function remove(s: Share): Promise<void> {
   try {

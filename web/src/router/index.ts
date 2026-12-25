@@ -3,6 +3,21 @@ import { useAuthStore } from '@/stores/auth'
 import { feedback } from '@/composables/feedback'
 import MainLayout from '@/layouts/MainLayout.vue'
 
+declare module 'vue-router' {
+  interface RouteMeta {
+    /** 浏览器标题，同时也是顶部标签页的名字 */
+    title?: string
+    /** 公共页：不参与登录态检查，也不进标签页 */
+    public?: boolean
+    /** 仅管理员可访问 */
+    admin?: boolean
+    /** 需要撑满整个内容区的页面（文件页自己管滚动） */
+    fullHeight?: boolean
+    /** 不进顶部标签页（如 404） */
+    noTab?: boolean
+  }
+}
+
 const APP_NAME = 'MList'
 
 /**
@@ -72,7 +87,8 @@ const routes: RouteRecordRaw[] = [
         path: ':pathMatch(.*)*',
         name: 'not-found',
         component: () => import('@/views/NotFoundView.vue'),
-        meta: { title: '页面不存在' },
+        // 404 不留在标签栏里：刷新后标签仍指向一个不存在的地址没有意义
+        meta: { title: '页面不存在', noTab: true },
       },
     ],
   },

@@ -1,5 +1,16 @@
 <script setup lang="ts">
-import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
+import {
+  computed,
+  h,
+  nextTick,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  ref,
+  watch,
+  type Component,
+} from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   NButton,
@@ -813,6 +824,9 @@ function isTyping(t: EventTarget | null): boolean {
 }
 
 function onKeydown(e: KeyboardEvent): void {
+  // 标签页被切走后实例还在内存里，全局键盘监听必须按当前路由判断，
+  // 否则在别的页面上按 Backspace / Delete 会改到文件页。
+  if (route.name !== 'files') return
   if (previewShow.value || mkdirOpen.value || renameOpen.value || pickerOpen.value) return
   if (document.querySelector('.n-modal-mask, .n-drawer-mask, .n-dialog')) return
   if (isTyping(e.target)) return
@@ -843,12 +857,45 @@ function onKeydown(e: KeyboardEvent): void {
   }
 }
 
-watch(routePath, () => void resolveRoute())
+// 只在本页是当前路由时同步：keep-alive 让实例在别的页面下仍然存活，
+// 路由参数变成别的页面时 routePath 会跟着变，不能顺手去加载目录。
+watch(routePath, () => {
+  if (route.name === 'files') void resolveRoute()
+})
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   void resolveRoute()
 })
+
+// keep-alive 首次挂载也会触发 activated，首屏已经由 onMounted 处理，这里跳过；
+// 之后再回来时路由可能已被别处改写（如点侧栏「文件」要求回到根目录），按当前路由同步一次。
+let activatedOnce = false
+onActivated(() => {
+  if (!activatedOnce) {
+    activatedOnce = true
+    return
+  }
+  if (route.name !== 'files') return
+  // 路由还是这个目录（比如在别的标签页里刚给别人授权、刚上传完），静默重拉一次列表，
+  // 免得切回来看到的是离开前的旧权限 / 旧文件。
+  if (routePath.value === currentPath.value && loadedPath.value === currentPath.value) {
+    void reload({ keepSelection: true, silent: true })
+    return
+  }
+  void resolveRoute()
+})
+
+// 切走标签页时收起预览浮层：它挂在 body 上，不收起的话视频 / 音频会在后台继续播放，
+// 浮层的键盘监听也会跟到别的页面。标签记的地址不变，切回来仍停在原目录。
+onDeactivated(() => {
+  if (!previewShow.value) return
+  previewShow.value = false
+  previewMode.value = 'closed'
+  previewFile.value = ''
+  previewPushed = false
+})
+
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   controller?.abort()
