@@ -33,7 +33,33 @@ Segment Info、图片头部），单个文件不到 1 毫秒，不需要启动 f
 
 编码器在 `config.yaml` 的 `transcode.encoder` 中选择：`libx264`（软件）、
 `h264_videotoolbox`（macOS）、`h264_nvenc`（NVIDIA）、`h264_qsv`（Intel）、`h264_vaapi`（Linux VA-API）；
-硬件编码失败时自动回退到 libx264。
+输出统一为 HEVC 时会自动换用对应的 `hevc_*` 编码器。硬件编码失败时自动回退到软件编码
+（libx265 / libx264），不会中断播放。
+
+### 容器里用 Intel 核显硬件转码
+
+镜像自带 Intel iHD（VAAPI）驱动。把渲染节点映射进容器，并把编码器设为 `h264_vaapi` 即可
+（HEVC 输出自动使用 `hevc_vaapi`）：
+
+```yaml
+# docker-compose.yml
+services:
+  mlist:
+    devices:
+      - /dev/dri:/dev/dri
+    environment:
+      LIBVA_DRIVER_NAME: iHD
+```
+
+```yaml
+# config.yaml
+transcode:
+  encoder: h264_vaapi
+  vaapi_device: /dev/dri/renderD128   # 默认值，多显卡时按需修改
+```
+
+实测（i5-13500H，6 秒 720p 分片）：软件 libx265 约 2.9 s、`hevc_vaapi` 约 1.3 s，CPU 占用从
+占满多核降到接近 0；渲染节点不存在时直接使用软件编码，不需要额外配置。
 
 播放时可选择：
 

@@ -876,3 +876,58 @@ func fileSize(t *testing.T, p string) int64 {
 	}
 	return fi.Size()
 }
+
+// optArg returns the value that follows name in args.
+func optArg(args []string, name string) (string, bool) {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == name {
+			return args[i+1], true
+		}
+	}
+	return "", false
+}
+
+// TestHLSArgsVAAPIDevice covers the hardware path: both VAAPI encoders must open
+// the configured render node and upload frames to the GPU. The configured
+// encoder is h264_vaapi, but HEVC sessions pick hevc_vaapi from it.
+func TestHLSArgsVAAPIDevice(t *testing.T) {
+	env := newEnv(t, func(c *config.Config) {
+		c.Transcode.VAAPIDevice = "/dev/dri/renderD999"
+	})
+	se := &hlsSession{
+		Real: "/media/clip.mp4", VPath: "/media/clip.mp4", Quality: "720p", Bitrate: 2000,
+		Codec: CodecH265, SegDur: 6, NSeg: 3, Duration: 18,
+		info: &MediaInfo{Format: "mov,mp4", Duration: 18, Video: &VideoStream{Height: 1080, FPS: 25}},
+	}
+	for _, enc := range []string{"h264_vaapi", "hevc_vaapi"} {
+		args := env.svc.hlsArgs(se, 0, enc, "veryfast", t.TempDir())
+		got, ok := optArg(args, "-vaapi_device")
+		if !ok || got != "/dev/dri/renderD999" {
+			t.Fatalf("%s: -vaapi_device = %q (present=%v), want /dev/dri/renderD999", enc, got, ok)
+		}
+		vf, _ := optArg(args, "-vf")
+		if !strings.Contains(vf, "format=nv12") || !strings.Contains(vf, "hwupload") {
+			t.Fatalf("%s: -vf = %q, want nv12 + hwupload", enc, vf)
+		}
+		if _, ok := optArg(args, "-b:v"); !ok {
+			t.Fatalf("%s: missing -b:v", enc)
+		}
+		// B-frames would reorder the first frame past the segment boundary.
+		if bf, ok := optArg(args, "-bf"); !ok || bf != "0" {
+			t.Fatalf("%s: -bf = %q (present=%v), want 0", enc, bf, ok)
+		}
+	}
+}
+
+// TestEncoderForNeedsVAAPIDevice: without the render node the VAAPI encoder must
+// not be used at all, otherwise every job fails once per backoff window.
+func TestEncoderForNeedsVAAPIDevice(t *testing.T) {
+	env := newEnv(t, func(c *config.Config) {
+		c.Transcode.Encoder = "h264_vaapi"
+		c.Transcode.VAAPIDevice = "/dev/dri/renderD-never"
+	})
+	se := &hlsSession{Codec: CodecH265, encoder: "h264_vaapi"}
+	if got := env.svc.hls.encoderFor(se); got != "libx265" {
+		t.Fatalf("encoderFor = %q, want the software encoder", got)
+	}
+}
