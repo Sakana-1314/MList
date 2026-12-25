@@ -133,10 +133,13 @@ func encoderForCodec(configured, codec string) string {
 }
 
 const (
-	sessionActive  = 3 * time.Minute  // sessions accessed this recently are never evicted
-	segmentWait    = 90 * time.Second // max time a segment request waits for ffmpeg
-	maxLookahead   = 8                // a running job never "covers" segments further ahead than this
-	pollInterval   = 100 * time.Millisecond
+	sessionActive = 3 * time.Minute  // sessions accessed this recently are never evicted
+	segmentWait   = 90 * time.Second // max time a segment request waits for ffmpeg
+	maxLookahead  = 8                // a running job never "covers" segments further ahead than this
+	// pollInterval is how often a waiting segment request looks for a freshly
+	// promoted segment. It bounds the delay after ffmpeg finishes a segment, so
+	// keep it well below the encode time of one segment.
+	pollInterval   = 25 * time.Millisecond
 	encoderBackoff = 10 * time.Minute // a failed hardware encoder is not retried for this long
 	// tsBase is added to every output timestamp. It keeps the first DTS of a
 	// run positive (B-frame reordering delay, AAC priming, negative source
@@ -185,6 +188,9 @@ type hlsSession struct {
 	Audio    int
 	Duration float64
 	SegDur   int
+	// FirstSeg is the length of segment 0 when it is shorter than SegDur (fast
+	// start); 0 means uniform segments.
+	FirstSeg float64
 	NSeg     int
 	Dir      string
 	info     *MediaInfo
@@ -272,6 +278,70 @@ func segmentCount(duration float64, segDur int) int {
 	return n
 }
 
+// segLayout is the cut pattern of one session. The first segment may be shorter
+// than the rest ("fast start"): the player gets its first frames after encoding
+// a couple of seconds instead of a whole segment, while every other segment
+// keeps the configured length — the ladder, the bitrate and the encoder are
+// untouched, so the visual result is identical.
+type segLayout struct {
+	dur   float64 // media duration
+	seg   float64 // nominal segment length
+	first float64 // length of segment 0; 0 means "same as the others"
+	n     int     // number of segments
+}
+
+// newSegLayout builds the cut pattern. first is honoured only when it is shorter
+// than a normal segment and the video still has a normal segment after it.
+func newSegLayout(duration float64, segDur int, first float64) segLayout {
+	l := segLayout{dur: duration, seg: float64(segDur)}
+	if first > 0 && first < l.seg && duration >= first+minTail {
+		l.first = first
+	}
+	if l.first == 0 {
+		l.n = segmentCount(duration, segDur)
+		return l
+	}
+	l.n = 1 + int(math.Ceil((duration-l.first)/l.seg-1e-9))
+	if l.n < 2 {
+		l.n = 2
+	}
+	// A trailing remainder shorter than minTail is merged into the segment before
+	// it (same rule as segmentCount), unless that would leave no normal segment.
+	if l.n > 2 && l.dur-l.start(l.n-1) < minTail {
+		l.n--
+	}
+	return l
+}
+
+// start is the media time where segment i begins.
+func (l segLayout) start(i int) float64 {
+	if i <= 0 {
+		return 0
+	}
+	if l.first == 0 {
+		return float64(i) * l.seg
+	}
+	return l.first + float64(i-1)*l.seg
+}
+
+// durOf is the announced duration of segment i.
+func (l segLayout) durOf(i int) float64 {
+	end := l.dur
+	if i < l.n-1 {
+		end = l.start(i + 1)
+	}
+	return end - l.start(i)
+}
+
+// target is the EXT-X-TARGETDURATION value: the longest announced segment.
+func (l segLayout) target() int {
+	t := int(math.Ceil(l.seg))
+	if last := int(math.Ceil(l.durOf(l.n - 1))); last > t {
+		t = last
+	}
+	return t
+}
+
 // CreateSession registers (or reuses) a transcode session for a user.
 func (s *Service) CreateSession(ctx context.Context, userID uint, username, real, vpath string, fi os.FileInfo, opts TranscodeOptions) (*hlsSession, error) {
 	if !s.hasFFmpeg {
@@ -309,8 +379,15 @@ func (s *Service) CreateSession(ctx context.Context, userID uint, username, real
 		return nil, err
 	}
 	ts := s.transcode
-	// The encoder is part of the key: segments of different encoders are not mixed.
-	id := cacheKey("hls", fp, quality, audio, ts.SegmentSeconds, ts.Encoder, bitrate, codec)[:24]
+	// The first segment may be shorter so playback starts sooner; the encoder and
+	// the cut pattern are part of the key, since segments of one layout must never
+	// be mixed with another.
+	fastStart := 0.0
+	if ts.FastStartSeconds > 0 && ts.FastStartSeconds < ts.SegmentSeconds {
+		fastStart = float64(ts.FastStartSeconds)
+	}
+	lay := newSegLayout(mi.Duration, ts.SegmentSeconds, fastStart)
+	id := cacheKey("hls", fp, quality, audio, ts.SegmentSeconds, ts.Encoder, bitrate, codec, lay.first)[:24]
 
 	m := s.hls
 	m.mu.Lock()
@@ -319,10 +396,10 @@ func (s *Service) CreateSession(ctx context.Context, userID uint, username, real
 	if se == nil {
 		se = &hlsSession{
 			ID: id, Real: real, VPath: vpath, Quality: quality, Bitrate: bitrate, Codec: codec, Audio: audio, Duration: mi.Duration,
-			SegDur: ts.SegmentSeconds, Dir: s.cache.TranscodeDir(id), info: mi, encoder: ts.Encoder,
+			SegDur: ts.SegmentSeconds, FirstSeg: lay.first, NSeg: lay.n,
+			Dir: s.cache.TranscodeDir(id), info: mi, encoder: ts.Encoder,
 			users: map[uint]string{},
 		}
-		se.NSeg = segmentCount(mi.Duration, se.SegDur)
 		if err := os.MkdirAll(se.Dir, 0o755); err != nil {
 			return nil, err
 		}
@@ -358,13 +435,16 @@ func (m *hlsManager) get(id string, userID uint) (*hlsSession, error) {
 	return se, nil
 }
 
-// segDuration is the nominal duration of segment i.
-func (se *hlsSession) segDuration(i int) float64 {
-	if i == se.NSeg-1 {
-		return se.Duration - float64(i*se.SegDur)
-	}
-	return float64(se.SegDur)
+// layout is the session's cut pattern, fast-start first segment included.
+func (se *hlsSession) layout() segLayout {
+	return newSegLayout(se.Duration, se.SegDur, se.FirstSeg)
 }
+
+// segStart is the media time where segment i begins.
+func (se *hlsSession) segStart(i int) float64 { return se.layout().start(i) }
+
+// segDuration is the announced duration of segment i.
+func (se *hlsSession) segDuration(i int) float64 { return se.layout().durOf(i) }
 
 // Playlist renders the VOD playlist. query is appended to segment URIs (e.g. access_token).
 func (s *Service) Playlist(id string, userID uint, query string) (string, error) {
@@ -372,17 +452,15 @@ func (s *Service) Playlist(id string, userID uint, query string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	target := se.SegDur
-	if last := int(math.Ceil(se.segDuration(se.NSeg - 1))); last > target {
-		target = last
-	}
+	lay := se.layout()
+	target := lay.target()
 	var b strings.Builder
 	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n", target)
 	if query != "" {
 		query = "?" + query
 	}
-	for i := 0; i < se.NSeg; i++ {
-		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%d.ts%s\n", se.segDuration(i), i, query)
+	for i := 0; i < lay.n; i++ {
+		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%d.ts%s\n", lay.durOf(i), i, query)
 	}
 	b.WriteString("#EXT-X-ENDLIST\n")
 	return b.String(), nil
@@ -802,7 +880,7 @@ func needsPreroll(format string) bool {
 //     packet, which drifts by up to a frame).
 func (s *Service) hlsArgs(se *hlsSession, n int, encoder, preset, dir string) []string {
 	q := Qualities[se.Quality]
-	start := float64(n * se.SegDur)
+	start := se.segStart(n)
 	hasAudio := len(se.info.Audio) > 0
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y"}
 	// Both h264_vaapi and hevc_vaapi open the render node: the configured encoder
@@ -927,12 +1005,12 @@ func (s *Service) hlsArgs(se *hlsSession, n int, encoder, preset, dir string) []
 		if i > n {
 			kf.WriteByte(',')
 		}
-		kf.WriteString(strconv.FormatFloat(fs+float64(i*se.SegDur), 'f', 6, 64))
+		kf.WriteString(strconv.FormatFloat(fs+se.segStart(i), 'f', 6, 64))
 		if i > n {
 			if cuts.Len() > 0 {
 				cuts.WriteByte(',')
 			}
-			cuts.WriteString(strconv.Itoa((i - n) * se.SegDur))
+			cuts.WriteString(strconv.Itoa(int(math.Round(se.segStart(i) - se.segStart(n)))))
 		}
 	}
 	args = append(args, "-vf", strings.Join(filters, ","), "-force_key_frames", kf.String())

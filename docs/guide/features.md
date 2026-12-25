@@ -31,6 +31,10 @@ Segment Info、图片头部），单个文件不到 1 毫秒，不需要启动 f
 可无缝拼接。已生成的分片按文件内容 / 清晰度 / 音轨复用，并按[缓存](/guide/config#缓存)的保留时长与
 容量上限清理，正在播放的会话不会被清理。
 
+**快速起播**：每个会话的第一个分片比其余分片短（`transcode.fast_start_seconds`，默认 2 秒，0 关闭），
+播放器只需要等这一小段编码完就能出画面；第二个分片起恢复 `segment_seconds` 的正常长度，
+编码器、码率、画质都完全不变，只是切分点不同。
+
 编码器在 `config.yaml` 的 `transcode.encoder` 中选择：`libx264`（软件）、
 `h264_videotoolbox`（macOS）、`h264_nvenc`（NVIDIA）、`h264_qsv`（Intel）、`h264_vaapi`（Linux VA-API）；
 输出统一为 HEVC 时会自动换用对应的 `hevc_*` 编码器。硬件编码失败时自动回退到软件编码

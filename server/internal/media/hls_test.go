@@ -40,6 +40,9 @@ type hlsSettings struct {
 	encoder     string
 	maxSessions int
 	segSeconds  int
+	// fastStart is the fast-start length of segment 0; 0 keeps uniform segments
+	// (which is what the alignment tests assume).
+	fastStart int
 	// ttlHours is the transcode cache TTL; 0 means never expires.
 	ttlHours int
 }
@@ -58,6 +61,7 @@ func hlsEnv(t *testing.T, o hlsSettings) *testEnv {
 		s.Transcode.Encoder = o.encoder
 		s.Transcode.MaxSessions = o.maxSessions
 		s.Transcode.SegmentSeconds = o.segSeconds
+		s.Transcode.FastStartSeconds = o.fastStart
 		s.Transcode.Preset = "veryfast"
 		s.Cache.TranscodeTTLHours = o.ttlHours
 	})
@@ -930,4 +934,135 @@ func TestEncoderForNeedsVAAPIDevice(t *testing.T) {
 	if got := env.svc.hls.encoderFor(se); got != "libx265" {
 		t.Fatalf("encoderFor = %q, want the software encoder", got)
 	}
+}
+
+// TestSegLayout pins the cut pattern, including the fast-start first segment:
+// boundaries must line up, durations must add up to the media duration, and a
+// short tail must be merged rather than announced.
+func TestSegLayout(t *testing.T) {
+	cases := []struct {
+		duration float64
+		seg      int
+		first    float64
+		wantN    int
+		want     []float64 // expected segment starts, nil = don't check
+		wantTgt  int
+	}{
+		{60, 6, 0, 10, []float64{0, 6, 12, 18, 24, 30, 36, 42, 48, 54}, 6},
+		{60, 6, 2, 11, []float64{0, 2, 8, 14, 20, 26, 32, 38, 44, 50, 56}, 6},
+		{18, 6, 2, 4, []float64{0, 2, 8, 14}, 6},
+		{2.5, 6, 2, 1, []float64{0}, 6}, // too short for a fast start
+		{56.5, 6, 2, 10, nil, 7},        // tail under minTail merges into the last segment
+	}
+	for _, c := range cases {
+		l := newSegLayout(c.duration, c.seg, c.first)
+		if l.n != c.wantN {
+			t.Fatalf("layout(%v, %d, %v).n = %d, want %d", c.duration, c.seg, c.first, l.n, c.wantN)
+		}
+		var sum float64
+		for i := 0; i < l.n; i++ {
+			if c.want != nil && math.Abs(l.start(i)-c.want[i]) > 1e-9 {
+				t.Fatalf("layout(%v, %d, %v) start(%d) = %v, want %v", c.duration, c.seg, c.first, i, l.start(i), c.want[i])
+			}
+			sum += l.durOf(i)
+		}
+		if math.Abs(sum-c.duration) > 1e-6 {
+			t.Fatalf("layout(%v, %d, %v) durations sum to %v", c.duration, c.seg, c.first, sum)
+		}
+		if got := l.target(); got != c.wantTgt {
+			t.Fatalf("layout(%v, %d, %v).target() = %d, want %d", c.duration, c.seg, c.first, got, c.wantTgt)
+		}
+	}
+}
+
+// TestPlaylistTextFastStart checks the playlist a CDN or a restarted process
+// renders for a fast-start session.
+func TestPlaylistTextFastStart(t *testing.T) {
+	pl := playlistText(60, 6, 2, "v=x&s=y")
+	if !strings.Contains(pl, "#EXT-X-TARGETDURATION:6\n") {
+		t.Fatalf("target duration wrong:\n%s", pl)
+	}
+	if !strings.Contains(pl, "#EXTINF:2.000000,\n0.ts?v=x&s=y\n") {
+		t.Fatalf("first segment must be 2s:\n%s", pl)
+	}
+	if !strings.Contains(pl, "#EXTINF:6.000000,\n1.ts?v=x&s=y\n") {
+		t.Fatalf("second segment must be 6s:\n%s", pl)
+	}
+	if !strings.Contains(pl, "#EXTINF:4.000000,\n10.ts?v=x&s=y\n") {
+		t.Fatalf("last segment must be 4s:\n%s", pl)
+	}
+	if n := strings.Count(pl, ".ts?v=x&s=y"); n != 11 {
+		t.Fatalf("announced %d segments, want 11", n)
+	}
+}
+
+// TestHLSArgsFastStart: a run started at segment 1 must seek to 2s (the first
+// boundary), force keyframes on every later boundary and cut at relative times.
+func TestHLSArgsFastStart(t *testing.T) {
+	env := newEnv(t, nil)
+	se := &hlsSession{
+		Real: "/media/clip.mp4", Quality: "720p", Bitrate: 2000, Codec: CodecH265,
+		SegDur: 6, FirstSeg: 2, NSeg: 11, Duration: 60,
+		info: &MediaInfo{Format: "mov,mp4", Duration: 60, Video: &VideoStream{Height: 1080, FPS: 30}},
+	}
+	args := env.svc.hlsArgs(se, 1, "hevc_vaapi", "veryfast", t.TempDir())
+	if ss, _ := optArg(args, "-ss"); ss != "2.000000" {
+		t.Fatalf("-ss = %q, want 2.000000", ss)
+	}
+	kf, _ := optArg(args, "-force_key_frames")
+	if !strings.HasPrefix(kf, "2.000000,8.000000,14.000000") {
+		t.Fatalf("-force_key_frames = %q", kf)
+	}
+	cuts, _ := optArg(args, "-segment_times")
+	if !strings.HasPrefix(cuts, "6,12,18") {
+		t.Fatalf("-segment_times = %q", cuts)
+	}
+}
+
+// TestHLSFastStart runs a real session whose first segment is short: the player
+// gets two seconds of video first, later boundaries stay at the normal length,
+// and segments produced by different ffmpeg runs still join seamlessly.
+func TestHLSFastStart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("long")
+	}
+	env := hlsEnv(t, hlsSettings{fastStart: 2})
+	src := fixture(t, "faststart.mp4",
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=20",
+		"-f", "lavfi", "-i", "sine=duration=20",
+		"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac")
+	se := createSession(t, env, 1, src, "720p", 0)
+	if se.FirstSeg != 2 || se.NSeg != 4 {
+		t.Fatalf("layout first=%v n=%d (duration %.3f), want 2s then 6/6/6", se.FirstSeg, se.NSeg, se.Duration)
+	}
+	pl, err := env.svc.Playlist(se.ID, 1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	durs := playlistDurations(t, pl)
+	want := []float64{2, 6, 6, 6}
+	if len(durs) != len(want) {
+		t.Fatalf("playlist has %d segments: %v", len(durs), durs)
+	}
+	for i := range want {
+		if math.Abs(durs[i]-want[i]) > 0.02 {
+			t.Fatalf("segment %d duration %.3f, want %.0f (%v)", i, durs[i], want[i], durs)
+		}
+	}
+
+	out := t.TempDir()
+	segs := make([]string, se.NSeg)
+	segs[se.NSeg-1], _ = fetch(t, env, se, 1, se.NSeg-1, out)
+	for i := 0; i < se.NSeg-1; i++ {
+		segs[i], _ = fetch(t, env, se, 1, i, out)
+	}
+	base := inspectSegment(t, segs[0]).videoStart
+	for i, sp := range segs {
+		x := inspectSegment(t, sp)
+		wantAt := base + math.Ceil(se.segStart(i)*25-1e-6)/25
+		if !x.firstKey || math.Abs(x.videoStart-wantAt) > 0.0015 {
+			t.Errorf("segment %d: key=%v start %.4f want %.4f", i, x.firstKey, x.videoStart, wantAt)
+		}
+	}
+	checkContinuous(t, segs, se.Duration, 25, true)
 }
