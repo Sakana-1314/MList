@@ -28,6 +28,10 @@ type TranscodeSettings struct {
 	Preset         string `yaml:"preset"`
 	MaxSessions    int    `yaml:"max_sessions"`
 	SegmentSeconds int    `yaml:"segment_seconds"`
+	// VAAPIDevice is the render node the h264_vaapi / hevc_vaapi encoders open.
+	// The image ships Intel's iHD driver; the container needs the node passed
+	// through (-v /dev/dri:/dev/dri or devices: in compose).
+	VAAPIDevice string `yaml:"vaapi_device"`
 }
 
 // CacheSettings controls the preview / transcode caches. A TTL of 0 hours
@@ -92,7 +96,8 @@ func defaultServiceSettings() ServiceSettings {
 }
 
 func defaultTranscodeSettings() TranscodeSettings {
-	return TranscodeSettings{Encoder: "libx264", Preset: "veryfast", MaxSessions: 2, SegmentSeconds: 6}
+	return TranscodeSettings{Encoder: "libx264", Preset: "veryfast", MaxSessions: 2, SegmentSeconds: 6,
+		VAAPIDevice: "/dev/dri/renderD128"}
 }
 
 func defaultCacheSettings() CacheSettings {
@@ -133,6 +138,9 @@ func (t *TranscodeSettings) Normalize() {
 	}
 	clamp(&t.MaxSessions, 1, 32, d.MaxSessions)
 	clamp(&t.SegmentSeconds, 2, 20, d.SegmentSeconds)
+	if strings.TrimSpace(t.VAAPIDevice) == "" {
+		t.VAAPIDevice = d.VAAPIDevice
+	}
 }
 
 func (c *CacheSettings) Normalize() {

@@ -672,6 +672,11 @@ func (m *hlsManager) encoderFor(se *hlsSession) string {
 	if enc == sw {
 		return sw
 	}
+	// VAAPI needs the render node; without it every job would fail once per
+	// backoff window, so use the software encoder right away.
+	if strings.HasSuffix(enc, "_vaapi") && !exists(m.svc.transcode.VAAPIDevice) {
+		return sw
+	}
 	m.encMu.Lock()
 	defer m.encMu.Unlock()
 	if due, ok := m.brokenEncDue[enc]; ok && time.Now().Before(due) {
@@ -800,8 +805,10 @@ func (s *Service) hlsArgs(se *hlsSession, n int, encoder, preset, dir string) []
 	start := float64(n * se.SegDur)
 	hasAudio := len(se.info.Audio) > 0
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y"}
-	if encoder == "h264_vaapi" {
-		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
+	// Both h264_vaapi and hevc_vaapi open the render node: the configured encoder
+	// is h264_vaapi, but the codec may pick its HEVC sibling, so match the suffix.
+	if strings.HasSuffix(encoder, "_vaapi") {
+		args = append(args, "-vaapi_device", s.transcode.VAAPIDevice)
 	}
 	// Timestamps stay on the source timeline (-copyts); fs maps it to the
 	// playlist timeline (0 = container start).
@@ -887,7 +894,9 @@ func (s *Service) hlsArgs(se *hlsSession, n int, encoder, preset, dir string) []
 		args = append(args, "-c:v", encoder, "-preset", "veryfast", "-b:v", br, "-maxrate", br, "-bufsize", buf, "-g", gop)
 	case "h264_vaapi", "hevc_vaapi":
 		filters = append(filters, "format=nv12", "hwupload")
-		args = append(args, "-c:v", encoder, "-b:v", br, "-maxrate", br, "-bufsize", buf, "-g", gop)
+		// No B-frames: their reordering delay would shift a run's first frame past
+		// the segment boundary (same reason the x265 path pins bframes=0).
+		args = append(args, "-c:v", encoder, "-b:v", br, "-maxrate", br, "-bufsize", buf, "-g", gop, "-bf", "0")
 	case "libx265":
 		filters = append(filters, "format=yuv420p")
 		if se.Bitrate == 0 {

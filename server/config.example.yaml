@@ -66,6 +66,9 @@ services:
 # 实际使用对应的 hevc_ 编码器（软件编码为 libx265）。
 transcode:
   # libx264（软件）/ h264_videotoolbox（macOS）/ h264_nvenc（NVIDIA）/ h264_qsv（Intel）/ h264_vaapi（Linux）
+  # h264_vaapi / h264_qsv 需要把 GPU 设备映射进容器（compose 里
+  # devices: ["/dev/dri:/dev/dri"]）；镜像自带 Intel iHD 驱动，
+  # 设备不可用时自动回退到软件编码（libx265），不会中断播放。
   encoder: "libx264"
   # 越快画质越低：ultrafast / superfast / veryfast / faster / fast / medium
   preset: "veryfast"
@@ -73,6 +76,8 @@ transcode:
   max_sessions: 2
   # 每个 HLS 分片的时长（秒，2-20）。
   segment_seconds: 6
+  # VAAPI 使用的渲染节点（encoder 为 h264_vaapi 时生效）。
+  vaapi_device: "/dev/dri/renderD128"
 
 # 预览图与转码分片缓存。保留时长为 0 表示永不过期，
 # 只在占用超过容量上限时按最近最少使用淘汰；「清理过期」也只删除已过期项。
