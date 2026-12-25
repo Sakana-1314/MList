@@ -3830,7 +3830,7 @@
     },
     "/media/info": {
       "get": {
-        "description": "用 ffprobe 探测媒体文件，返回时长、码率、视频/音频/字幕轨道，以及浏览器能否直接播放（direct_play）。\ntranscode_codecs 列出服务器可以转码输出的视频编码（只有 h265，为空表示该服务器不能转码）。\ncdn_cache 是该文件在 CDN 各边缘节点的缓存状态，取自 Cloudflare 响应的 cf-cache-status 与 Age\n响应头（HEAD 探测，不会让缓存变热）；未配置 CDN 或不是视频时 enabled 为 false。\n探测结果在服务端复用 30 秒，避免每次打开视频都去探测各边缘节点。",
+        "description": "用 ffprobe 探测媒体文件，返回时长、码率、视频/音频/字幕轨道，以及浏览器能否直接播放（direct_play）。\ntranscode_codecs 列出服务器可以转码输出的视频编码（只有 h265，为空表示该服务器不能转码）。\ncdn_cache 是该文件在 CDN 各边缘节点的缓存状态，取自 Cloudflare 响应的 cf-cache-status 与 Age\n响应头（HEAD 探测，不会让缓存变热）；未配置 CDN 或不是视频时 enabled 为 false。\n探测需要向外网请求每个边缘节点（本机实测单个节点可达数秒），因此默认不做；\n传 cdn=true 才返回它（播放器只在用户打开「媒体信息」时请求）。结果在服务端复用 30 秒。",
         "parameters": [
           {
             "description": "媒体文件的虚拟路径",
@@ -3839,6 +3839,15 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "为 true 时探测各 CDN 边缘节点的缓存状态（较慢，默认不探测）",
+            "in": "query",
+            "name": "cdn",
+            "schema": {
+              "default": false,
+              "type": "boolean"
             }
           }
         ],

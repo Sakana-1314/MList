@@ -13,9 +13,16 @@ export const mediaApi = {
     if (!entry.thumb) return ''
     return buildUrl('/media/thumb', { d: entry.thumb, s: entry.thumb_sig, size })
   },
-  async info(path: string, opts?: RequestOptions): Promise<MediaInfo> {
+  /**
+   * 媒体信息。cdn 为 true 时才让服务端探测各 CDN 边缘节点的缓存状态
+   * （要逐个节点访问外网，很慢），播放时不要带。
+   */
+  async info(path: string, opts?: RequestOptions & { cdn?: boolean }): Promise<MediaInfo> {
+    const { cdn = false, ...rest } = opts ?? {}
     // 弱网下媒体信息经常「慢但最终成功」：多试几次，失败也不影响播放（播放器按直连先起播）
-    return normMediaInfo(await http.get<MediaInfo>('/media/info', { retry: 3, ...opts, query: { path } }))
+    return normMediaInfo(
+      await http.get<MediaInfo>('/media/info', { retry: 3, ...rest, query: { path, cdn: cdn ? 1 : undefined } }),
+    )
   },
   transcode(req: TranscodeRequest, opts?: RequestOptions): Promise<TranscodeResponse> {
     // 服务端按「内容指纹 + 画质 + 码率 + 音轨」派生会话 ID，重复创建是幂等的，可以安全重试

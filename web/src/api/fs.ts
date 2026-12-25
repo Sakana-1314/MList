@@ -22,6 +22,22 @@ function cacheVersion(e: Pick<Entry, 'size' | 'mod_time'>): string {
   return `${e.size}-${e.mod_time}`
 }
 
+/**
+ * 该地址是否值得用：只有当前页面本身就从同一个域名访问时才用签名直链。
+ *
+ * 局域网访问时用 CDN 域名等于绕一圈公网——实测同一文件：同源 `/fs/raw`
+ * 首字节 2–3 ms，而 CDN 直链即便边缘已缓存（`cf-cache-status: HIT`）也要 5–6 s。
+ * 反过来，远程访问（页面本身就在 CDN 域名下）用直链才能吃到边缘缓存。
+ */
+export function sameOriginAs(url: string | undefined): boolean {
+  if (!url || typeof location === 'undefined') return false
+  try {
+    return new URL(url, location.href).host === location.host
+  } catch {
+    return false
+  }
+}
+
 export const fsApi = {
   /**
    * 列出目录。
@@ -93,11 +109,13 @@ export const fsApi = {
     return withToken(fsApi.rawPath(path, download))
   },
   /**
-   * 视频播放地址：配置了 CDN 时用固定签名直链（允许公开缓存），
-   * 否则用带内容版本的同源地址——服务端对视频返回可缓存响应头，浏览器可以长期缓存。
+   * 视频播放地址。
+   *
+   * 页面就在 CDN 域名下时用永久签名直链（边缘可缓存）；否则用带内容版本的
+   * 同源地址——服务端对视频返回可缓存响应头，浏览器仍能长期缓存，且不经过公网。
    */
   videoUrl(e: Pick<Entry, 'path' | 'size' | 'mod_time' | 'cdn_url'>): string {
-    if (e.cdn_url) return e.cdn_url
+    if (e.cdn_url && sameOriginAs(e.cdn_url)) return e.cdn_url
     return withToken(buildUrl('/fs/raw', { path: e.path, v: cacheVersion(e) }))
   },
   uploadPath(path: string, overwrite: boolean): string {
