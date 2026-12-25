@@ -6,6 +6,7 @@ import { ContrastOutline, LockClosedOutline, MoonOutline, PersonOutline, SunnyOu
 import AppLogo from '@/components/common/AppLogo.vue'
 import { useAuthStore } from '@/stores/auth'
 import { usePrefsStore } from '@/stores/prefs'
+import { resetAppTabs } from '@/composables/useAppTabs'
 
 const route = useRoute()
 const router = useRouter()
@@ -33,6 +34,8 @@ async function submit(): Promise<void> {
   try {
     const user = await auth.login(form.username.trim(), form.password)
     message.success(`欢迎回来，${user.username}`)
+    // 换账号 / 会话过期后重新登录：上一个会话的标签不能留给当前账号
+    resetAppTabs()
     const r = typeof route.query.redirect === 'string' ? route.query.redirect : ''
     await router.replace(r.startsWith('/') && !r.startsWith('//') && !r.startsWith('/login') ? r : '/files')
   } catch {

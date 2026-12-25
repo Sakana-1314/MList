@@ -42,7 +42,8 @@ src/
                 以及按 tag 划分的 auth / fs / media / tokens / system / admin 模块
   stores/       Pinia：auth（会话）、prefs（主题/视图偏好，localStorage）、uploads（上传队列，XHR 进度、并发 3）
   router/       路由与守卫（未登录跳转 /login?redirect=…，管理员路由校验，页面标题）
-  layouts/      MainLayout：可折叠侧栏（窄屏为抽屉）、短搜索入口（点击进搜索页）、主题切换、用户菜单（账号设置 / 退出）
+  layouts/      MainLayout：可折叠侧栏（窄屏为抽屉）、顶部标签栏（AppTabs，标签页 keep-alive）、搜索入口、
+                主题切换、用户菜单（账号设置 / 退出）
   views/        Files / Search / Mount / Settings(+tabs: 外观 / 访问令牌 / S3 密钥) / ApiDocs(内嵌 Apifox) /
                 admin(Users, System) / Login / NotFound
   components/
@@ -51,6 +52,7 @@ src/
     preview/    预览浮层（← → Esc）及 图片/视频(HLS)/音频/文本(可编辑)/PDF/其他 预览器
     admin/      服务器目录选择器
     apidocs/    OpenAPI 渲染（$ref/allOf 解析为字段树）
-  composables/  useIsMobile、useCopy、useDebounceFn、usePolling、feedback
-  utils/        格式化（大小/日期/时长）、虚拟路径、文件类型图标、剪贴板（兼容非 HTTPS）、拖放读取、下载、极简 Markdown、OpenAPI 解析
+  composables/  useIsMobile、useCopy、useDebounceFn、usePolling、useAppTabs（标签页状态）、feedback
+  utils/        格式化（大小/日期/时长）、虚拟路径、文件类型图标、剪贴板（兼容非 HTTPS）、拖放读取、下载、极简 Markdown、
+                OpenAPI 解析、标签页纯逻辑（appTabs）
 ```

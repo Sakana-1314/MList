@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, h, ref, watch, type Component } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, type RouteLocationNormalizedLoaded } from 'vue-router'
 import {
   NButton,
   NDrawer,
@@ -27,9 +27,11 @@ import AppLogo from '@/components/common/AppLogo.vue'
 import AppMenu from '@/components/common/AppMenu.vue'
 import AccountModal from '@/components/common/AccountModal.vue'
 import UploadQueuePanel from '@/components/files/UploadQueuePanel.vue'
+import AppTabs from '@/layouts/AppTabs.vue'
 import { useAuthStore } from '@/stores/auth'
 import { usePrefsStore } from '@/stores/prefs'
 import { useIsMobile } from '@/composables/useIsMobile'
+import { isTabRoute, MAX_APP_TABS, resetAppTabs, tabCacheKey } from '@/composables/useAppTabs'
 import { normalizePath } from '@/utils/path'
 
 const route = useRoute()
@@ -48,8 +50,6 @@ watch(
 watch(isMobile, (m) => {
   if (!m) drawerOpen.value = false
 })
-
-const title = computed(() => route.meta.title ?? '')
 
 const themeIcon = computed(() => (prefs.theme === 'auto' ? ContrastOutline : prefs.theme === 'dark' ? MoonOutline : SunnyOutline))
 const themeLabel = computed(() =>
@@ -76,9 +76,16 @@ const userOptions = computed<DropdownOption[]>(() => [
 async function onUserSelect(key: string): Promise<void> {
   if (key === 'account') accountOpen.value = true
   else if (key === 'logout') {
+    // 标签页属于账号会话：退出时一并清掉，避免下一个登录的人看到上一个账号的页面
+    resetAppTabs()
     await auth.logout()
     await router.replace({ name: 'login' })
   }
+}
+
+/** 当前页是否作为标签页打开（决定走 keep-alive 还是每次重新挂载）。 */
+function isTabPage(current: RouteLocationNormalizedLoaded): boolean {
+  return isTabRoute(current) && typeof current.name === 'string'
 }
 
 // Inside a folder the header search button carries that folder along as the
@@ -130,8 +137,8 @@ function goSearch(): void {
         <n-button v-if="isMobile" quaternary circle @click="drawerOpen = true">
           <template #icon><n-icon :component="MenuOutline" /></template>
         </n-button>
-        <h1 class="header-title text-ellipsis">{{ title }}</h1>
-        <div class="header-spacer" />
+        <!-- 导航条本体就是标签栏：当前页由激活标签呈现，不再单独写页面名 -->
+        <app-tabs />
         <n-button class="header-search" quaternary circle @click="goSearch">
           <template #icon><n-icon :component="SearchOutline" /></template>
         </n-button>
@@ -153,10 +160,24 @@ function goSearch(): void {
 
       <n-layout-content position="absolute" class="content">
         <router-view v-slot="{ Component, route: r }">
-          <div v-if="r.meta.fullHeight" class="full-page">
-            <component :is="Component" />
+          <div class="page-host" :class="{ 'is-full': r.meta.fullHeight }">
+            <!-- 标签页里的页面全部 keep-alive（上限与标签数一致）：
+                 切标签只做激活 / 停用，不重新挂载（需要刷新数据由页面自己在 activated 时决定）；
+                 关闭标签或超限淘汰时把实例代号 +1，下次打开是干净的新实例。
+                 非标签页（404、登录、分享）不进缓存，保持每次进入重新初始化。 -->
+            <keep-alive :max="MAX_APP_TABS">
+              <component
+                :is="Component"
+                v-if="isTabPage(r)"
+                :key="tabCacheKey(String(r.name))"
+              />
+            </keep-alive>
+            <component
+              :is="Component"
+              v-if="!isTabPage(r)"
+              :key="`plain:${String(r.name)}`"
+            />
           </div>
-          <component :is="Component" v-else />
         </router-view>
       </n-layout-content>
     </n-layout>
@@ -172,16 +193,8 @@ function goSearch(): void {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 16px;
-}
-.header-title {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 600;
-  min-width: 0;
-}
-.header-spacer {
-  flex: 1;
+  /* 左侧收紧：标签栏最左边的「⋯」尽量贴近侧栏，不在前面留一大片空白 */
+  padding: 0 16px 0 8px;
 }
 .user-btn {
   padding: 0 8px;
@@ -195,7 +208,11 @@ function goSearch(): void {
 .content {
   top: 56px;
 }
-.full-page {
+/* 页面宿主：文件页需要撑满整个内容区（内部自己滚动），其余页面按内容高度排列 */
+.page-host {
+  min-height: 100%;
+}
+.page-host.is-full {
   height: 100%;
   display: flex;
   flex-direction: column;

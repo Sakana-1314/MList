@@ -72,6 +72,8 @@ async function run(): Promise<void> {
 }
 
 const debounced = useDebounceFn(() => {
+  // 输入防抖期间切到了别的标签页：这次检索作废，别把地址栏抢回搜索页
+  if (route.name !== 'search') return
   syncQuery()
   void run()
 }, 250)
@@ -95,6 +97,8 @@ watch([kind, scope], () => {
 watch(
   () => route.query.q,
   (v) => {
+    // 别的页面也带 q 参数（或没有 q）时不能清掉本页的输入
+    if (route.name !== 'search') return
     const s = typeof v === 'string' ? v : ''
     if (s.trim() !== q.value.trim()) q.value = s
   },
@@ -104,6 +108,7 @@ watch(
 watch(
   () => route.query.path,
   (v) => {
+    if (route.name !== 'search') return
     const s = typeof v === 'string' ? normalizePath(v) : '/'
     if (s !== scope.value) scope.value = s
   },
