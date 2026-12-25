@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NDropdown, NIcon, useThemeVars } from 'naive-ui'
 import { CloseOutline, EllipsisHorizontal } from '@vicons/ionicons5'
@@ -17,7 +17,7 @@ import {
  * 顶部标签栏（就是导航条本身，不再单独显示页面名）。
  *
  * 每个打开过的页面一枚等宽标签，标题超长省略；页面实例由 MainLayout 的 keep-alive 保留，
- * 切标签不重新请求数据、不丢浏览位置。交互：点击切换、点「×」关闭（只剩一枚时不可关闭）、
+ * 切标签不丢浏览位置（页面可按需在 activated 时刷新数据）。交互：点击切换、点「×」关闭（只剩一枚时不可关闭）、
  * 鼠标中键关闭；首个标签前的「⋯」可以批量关闭。
  *
  * 当前页不是标签页（如 404）时，在末尾补一枚不可关闭的当前页签，
@@ -60,7 +60,7 @@ function onMenuSelect(key: string): void {
 
 // 标签一多就会横向滚动：切换后把激活标签滚进可视区，别让它停在屏幕外
 const scroller = ref<HTMLElement | null>(null)
-watch(activeKey, async () => {
+async function scrollToActive(): Promise<void> {
   await nextTick()
   const box = scroller.value
   const el = box?.querySelector<HTMLElement>('.app-tab.is-active')
@@ -69,7 +69,10 @@ watch(activeKey, async () => {
   const right = left + el.offsetWidth
   if (left < box.scrollLeft) box.scrollTo({ left, behavior: 'smooth' })
   else if (right > box.scrollLeft + box.clientWidth) box.scrollTo({ left: right - box.clientWidth, behavior: 'smooth' })
-})
+}
+watch(activeKey, () => void scrollToActive())
+// 刷新后恢复的标签可能不在可视区（当前标签排在后面）：首屏也滚一次
+onMounted(() => void scrollToActive())
 
 // 颜色取当前主题的变量，浅色 / 深色不用各写一套
 const themeVars = computed<Record<string, string>>(() => ({
