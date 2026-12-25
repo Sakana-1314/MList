@@ -1,47 +1,32 @@
 <script setup lang="ts">
-import { computed, h, ref, watch, type Component } from 'vue'
-import { useRoute, useRouter, type RouteLocationNormalizedLoaded } from 'vue-router'
+import { computed, ref, watch, type CSSProperties } from 'vue'
+import { useRoute, type RouteLocationNormalizedLoaded } from 'vue-router'
 import {
-  NButton,
   NDrawer,
   NDrawerContent,
-  NDropdown,
   NIcon,
   NLayout,
   NLayoutContent,
   NLayoutHeader,
   NLayoutSider,
-  NTooltip,
-  type DropdownOption,
+  useThemeVars,
 } from 'naive-ui'
-import {
-  ContrastOutline,
-  LogOutOutline,
-  MenuOutline,
-  MoonOutline,
-  PersonCircleOutline,
-  SearchOutline,
-  SunnyOutline,
-} from '@vicons/ionicons5'
+import { MenuOutline } from '@vicons/ionicons5'
 import AppLogo from '@/components/common/AppLogo.vue'
 import AppMenu from '@/components/common/AppMenu.vue'
-import AccountModal from '@/components/common/AccountModal.vue'
 import UploadQueuePanel from '@/components/files/UploadQueuePanel.vue'
 import AppTabs from '@/layouts/AppTabs.vue'
-import { useAuthStore } from '@/stores/auth'
+import UserMenu from '@/layouts/UserMenu.vue'
 import { usePrefsStore } from '@/stores/prefs'
 import { useIsMobile } from '@/composables/useIsMobile'
-import { isTabRoute, MAX_APP_TABS, resetAppTabs, tabCacheKey } from '@/composables/useAppTabs'
-import { normalizePath } from '@/utils/path'
+import { isTabRoute, MAX_APP_TABS, tabCacheKey } from '@/composables/useAppTabs'
 
 const route = useRoute()
-const router = useRouter()
-const auth = useAuthStore()
 const prefs = usePrefsStore()
 const isMobile = useIsMobile()
+const vars = useThemeVars()
 
 const drawerOpen = ref(false)
-const accountOpen = ref(false)
 
 watch(
   () => route.fullPath,
@@ -51,64 +36,31 @@ watch(isMobile, (m) => {
   if (!m) drawerOpen.value = false
 })
 
-const themeIcon = computed(() => (prefs.theme === 'auto' ? ContrastOutline : prefs.theme === 'dark' ? MoonOutline : SunnyOutline))
-const themeLabel = computed(() =>
-  prefs.theme === 'auto' ? '主题：跟随系统' : prefs.theme === 'dark' ? '主题：深色' : '主题：浅色',
-)
+/**
+ * 侧栏与移动抽屉都改成纵向弹性容器：品牌行、菜单、左下角用户菜单三段。
+ * 覆盖滚动容器自带的 `overflow: auto`，让滚动只发生在菜单区，
+ * 用户菜单固定在左下角、不随菜单滚走。
+ */
+// 高度必须给满：Naive 的滚动容器内容层默认按内容高度，不给 100% 时
+// flex:1 的菜单区撑不开，用户区会停在菜单下方而不是贴住侧栏底部。
+const columnStyle: CSSProperties = { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }
 
-const renderIcon = (c: Component) => () => h(NIcon, null, { default: () => h(c) })
-
-const userOptions = computed<DropdownOption[]>(() => [
-  {
-    key: 'header',
-    type: 'render',
-    render: () =>
-      h('div', { class: 'user-head' }, [
-        h('div', { class: 'user-head-name' }, auth.user?.username ?? ''),
-        h('div', { class: 'user-head-role' }, auth.isAdmin ? '管理员' : '普通用户'),
-      ]),
-  },
-  { key: 'd1', type: 'divider' },
-  { key: 'account', label: '账号设置', icon: renderIcon(PersonCircleOutline) },
-  { key: 'logout', label: '退出登录', icon: renderIcon(LogOutOutline) },
-])
-
-async function onUserSelect(key: string): Promise<void> {
-  if (key === 'account') accountOpen.value = true
-  else if (key === 'logout') {
-    // 标签页属于账号会话：退出时一并清掉，避免下一个登录的人看到上一个账号的页面
-    resetAppTabs()
-    await auth.logout()
-    await router.replace({ name: 'login' })
-  }
-}
+/** 顶部导航条与移动端菜单按钮的主题色（避免在样式里写死颜色） */
+const shellVars = computed<Record<string, string>>(() => ({
+  '--shell-primary': vars.value.primaryColor,
+  '--shell-surface': vars.value.cardColor,
+  // 内容区与激活标签共用同一个底色，标签才能和页面无缝连成一片
+  '--shell-bg': vars.value.bodyColor,
+}))
 
 /** 当前页是否作为标签页打开（决定走 keep-alive 还是每次重新挂载）。 */
 function isTabPage(current: RouteLocationNormalizedLoaded): boolean {
   return isTabRoute(current) && typeof current.name === 'string'
 }
-
-// Inside a folder the header search button carries that folder along as the
-// search scope, so the query only looks at what the user is browsing.
-const searchScope = computed(() => {
-  if (route.name !== 'files') return ''
-  const segs = Array.isArray(route.params.path) ? route.params.path : []
-  const p = normalizePath('/' + segs.join('/'))
-  return p === '/' ? '' : p
-})
-
-function goSearch(): void {
-  if (route.name === 'search') {
-    void router.push({ name: 'search', query: { ...route.query } })
-    return
-  }
-  const path = searchScope.value
-  void router.push({ name: 'search', query: path ? { path } : {} })
-}
 </script>
 
 <template>
-  <n-layout has-sider position="absolute" class="main-layout">
+  <n-layout has-sider position="absolute" class="main-layout" :style="shellVars">
     <n-layout-sider
       v-if="!isMobile"
       bordered
@@ -118,44 +70,44 @@ function goSearch(): void {
       :collapsed="prefs.siderCollapsed"
       show-trigger="bar"
       :native-scrollbar="false"
+      :content-style="columnStyle"
       @collapse="prefs.siderCollapsed = true"
       @expand="prefs.siderCollapsed = false"
     >
-      <app-logo :collapsed="prefs.siderCollapsed" />
-      <app-menu :collapsed="prefs.siderCollapsed" />
+      <div class="sider-brand"><app-logo :collapsed="prefs.siderCollapsed" /></div>
+      <div class="sider-menu"><app-menu :collapsed="prefs.siderCollapsed" /></div>
+      <!-- 左下角用户菜单：外观 / 账号设置 / 退出登录，与「电气无忧」的位置一致 -->
+      <div class="sider-user"><user-menu :collapsed="prefs.siderCollapsed" /></div>
     </n-layout-sider>
 
     <n-drawer v-if="isMobile" v-model:show="drawerOpen" placement="left" :width="240">
-      <n-drawer-content :native-scrollbar="false" body-content-style="padding: 0">
-        <app-logo />
-        <app-menu @navigate="drawerOpen = false" />
+      <n-drawer-content
+        :native-scrollbar="false"
+        body-content-style="padding: 0; display: flex; flex-direction: column; overflow: hidden; height: 100%"
+      >
+        <div class="drawer-brand"><app-logo /></div>
+        <div class="drawer-menu"><app-menu @navigate="drawerOpen = false" /></div>
+        <div class="drawer-user">
+          <!-- 抽屉内的下拉浮层挂在 body 上，必须显式高于抽屉（2000），否则会被抽屉与遮罩压住 -->
+          <user-menu :z-index="2001" @navigate="drawerOpen = false" />
+        </div>
       </n-drawer-content>
     </n-drawer>
 
     <n-layout>
+      <!-- 导航条本体就是标签栏（版式对齐「电气无忧」）：当前页由激活标签呈现，不再单独写页面名，
+           也不在条上放搜索 / 主题 / 用户按钮——它们都收进了左下角用户菜单。 -->
       <n-layout-header bordered class="header">
-        <n-button v-if="isMobile" quaternary circle @click="drawerOpen = true">
-          <template #icon><n-icon :component="MenuOutline" /></template>
-        </n-button>
-        <!-- 导航条本体就是标签栏：当前页由激活标签呈现，不再单独写页面名 -->
+        <button
+          v-if="isMobile"
+          type="button"
+          class="menu-toggle"
+          aria-label="打开导航菜单"
+          @click="drawerOpen = true"
+        >
+          <n-icon :size="18"><MenuOutline /></n-icon>
+        </button>
         <app-tabs />
-        <n-button class="header-search" quaternary circle @click="goSearch">
-          <template #icon><n-icon :component="SearchOutline" /></template>
-        </n-button>
-        <n-tooltip>
-          <template #trigger>
-            <n-button quaternary circle @click="prefs.cycleTheme()">
-              <template #icon><n-icon :component="themeIcon" /></template>
-            </n-button>
-          </template>
-          {{ themeLabel }}（点击切换）
-        </n-tooltip>
-        <n-dropdown trigger="click" :options="userOptions" placement="bottom-end" @select="onUserSelect">
-          <n-button quaternary class="user-btn">
-            <template #icon><n-icon :component="PersonCircleOutline" /></template>
-            <span v-if="!isMobile" class="user-name">{{ auth.user?.username }}</span>
-          </n-button>
-        </n-dropdown>
       </n-layout-header>
 
       <n-layout-content position="absolute" class="content">
@@ -182,31 +134,49 @@ function goSearch(): void {
       </n-layout-content>
     </n-layout>
 
-    <account-modal v-model:show="accountOpen" />
     <upload-queue-panel />
   </n-layout>
 </template>
 
 <style scoped>
+/* 顶部导航条：40px（移动端 48px）的扁平条，本体就是标签栏。
+   半透明表面 + 毛玻璃与「电气无忧」一致，右侧留 28px 与内容区对齐，
+   左侧收到 8px 让首个「⋯」贴近侧栏。 */
 .header {
-  height: 56px;
   display: flex;
-  align-items: center;
+  height: 40px;
+  align-items: stretch;
   gap: 8px;
-  /* 左侧收紧：标签栏最左边的「⋯」尽量贴近侧栏，不在前面留一大片空白 */
-  padding: 0 16px 0 8px;
+  padding: 0 28px 0 8px;
+  background: color-mix(in srgb, var(--shell-surface) 92%, transparent);
+  backdrop-filter: blur(12px);
 }
-.user-btn {
-  padding: 0 8px;
+.menu-toggle {
+  display: grid;
+  flex: none;
+  align-self: center;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease;
 }
-.user-name {
-  margin-left: 1px;
-  max-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.menu-toggle:hover,
+.menu-toggle:focus-visible {
+  border-color: color-mix(in srgb, var(--shell-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--shell-primary) 10%, transparent);
+  outline: none;
 }
 .content {
-  top: 56px;
+  top: 40px;
+  background: var(--shell-bg);
 }
 /* 页面宿主：文件页需要撑满整个内容区（内部自己滚动），其余页面按内容高度排列 */
 .page-host {
@@ -218,23 +188,42 @@ function goSearch(): void {
   flex-direction: column;
   min-height: 0;
 }
+/* 侧栏三段：品牌 / 菜单 / 用户区；滚动只发生在菜单区 */
+.sider-brand,
+.drawer-brand {
+  flex: none;
+}
+.sider-menu {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-bottom: 8px;
+}
+.sider-user {
+  flex: none;
+  padding: 8px 10px 12px;
+  border-top: 1px solid rgb(127 139 158 / 18%);
+}
+.drawer-menu {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 8px 0;
+}
+.drawer-user {
+  flex: none;
+  padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
+  border-top: 1px solid rgb(127 139 158 / 18%);
+}
 @media (max-width: 768px) {
   .header {
-    padding: 0 8px;
-    gap: 2px;
+    height: 48px;
+    padding: 0 12px;
   }
-}
-</style>
-
-<style>
-.user-head {
-  padding: 8px 14px 6px;
-}
-.user-head-name {
-  font-weight: 600;
-}
-.user-head-role {
-  font-size: 12px;
-  opacity: 0.6;
+  .content {
+    top: 48px;
+  }
 }
 </style>
