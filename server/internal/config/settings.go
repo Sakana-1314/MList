@@ -28,6 +28,10 @@ type TranscodeSettings struct {
 	Preset         string `yaml:"preset"`
 	MaxSessions    int    `yaml:"max_sessions"`
 	SegmentSeconds int    `yaml:"segment_seconds"`
+	// FastStartSeconds shortens the first segment of a transcode session so the
+	// player shows frames sooner; the rest keeps segment_seconds, so quality and
+	// the rest of the ladder are unaffected. 0 disables it.
+	FastStartSeconds int `yaml:"fast_start_seconds"`
 	// VAAPIDevice is the render node the h264_vaapi / hevc_vaapi encoders open.
 	// The image ships Intel's iHD driver; the container needs the node passed
 	// through (-v /dev/dri:/dev/dri or devices: in compose).
@@ -97,7 +101,7 @@ func defaultServiceSettings() ServiceSettings {
 
 func defaultTranscodeSettings() TranscodeSettings {
 	return TranscodeSettings{Encoder: "libx264", Preset: "veryfast", MaxSessions: 2, SegmentSeconds: 6,
-		VAAPIDevice: "/dev/dri/renderD128"}
+		FastStartSeconds: 2, VAAPIDevice: "/dev/dri/renderD128"}
 }
 
 func defaultCacheSettings() CacheSettings {
@@ -138,6 +142,7 @@ func (t *TranscodeSettings) Normalize() {
 	}
 	clamp(&t.MaxSessions, 1, 32, d.MaxSessions)
 	clamp(&t.SegmentSeconds, 2, 20, d.SegmentSeconds)
+	clamp(&t.FastStartSeconds, 0, 20, d.FastStartSeconds)
 	if strings.TrimSpace(t.VAAPIDevice) == "" {
 		t.VAAPIDevice = d.VAAPIDevice
 	}

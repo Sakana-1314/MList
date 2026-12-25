@@ -42,13 +42,15 @@ type HLSWarmTarget struct {
 }
 
 type hlsRecord struct {
-	VPath    string    `json:"path"`
-	Quality  string    `json:"quality"`
-	Bitrate  int       `json:"bitrate"`
-	Codec    string    `json:"codec"`
-	Audio    int       `json:"audio"`
-	Duration float64   `json:"duration"`
-	SegDur   int       `json:"seg_dur"`
+	VPath    string  `json:"path"`
+	Quality  string  `json:"quality"`
+	Bitrate  int     `json:"bitrate"`
+	Codec    string  `json:"codec"`
+	Audio    int     `json:"audio"`
+	Duration float64 `json:"duration"`
+	SegDur   int     `json:"seg_dur"`
+	// FirstSeg is the fast-start length of segment 0 (0 = uniform segments).
+	FirstSeg float64   `json:"first_seg,omitempty"`
 	NSeg     int       `json:"nseg"`
 	Updated  time.Time `json:"updated"`
 }
@@ -145,7 +147,7 @@ func (s *Service) recordHLS(se *hlsSession) {
 	}
 	s.hlsIdx.put(se.ID, hlsRecord{
 		VPath: se.VPath, Quality: se.Quality, Bitrate: se.Bitrate, Codec: se.Codec,
-		Audio: se.Audio, Duration: se.Duration, SegDur: se.SegDur, NSeg: se.NSeg,
+		Audio: se.Audio, Duration: se.Duration, SegDur: se.SegDur, FirstSeg: se.FirstSeg, NSeg: se.NSeg,
 	})
 	if err := s.hlsIdx.save(); err != nil {
 		slog.Warn("hls: 保存会话索引失败", "err", err)
@@ -207,22 +209,15 @@ func (s *Service) HLSWarmTargets() []HLSWarmTarget {
 }
 
 // playlistText renders the VOD playlist for a known session shape.
-func playlistText(duration float64, segDur, nseg int, query string) string {
-	target := segDur
-	if last := int(ceil(duration - float64((nseg-1)*segDur))); last > target {
-		target = last
-	}
+func playlistText(duration float64, segDur int, firstSeg float64, query string) string {
+	lay := newSegLayout(duration, segDur, firstSeg)
 	var b strings.Builder
-	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n", target)
+	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n", lay.target())
 	if query != "" {
 		query = "?" + query
 	}
-	for i := 0; i < nseg; i++ {
-		d := float64(segDur)
-		if i == nseg-1 {
-			d = duration - float64(i*segDur)
-		}
-		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%d.ts%s\n", d, i, query)
+	for i := 0; i < lay.n; i++ {
+		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%d.ts%s\n", lay.durOf(i), i, query)
 	}
 	b.WriteString("#EXT-X-ENDLIST\n")
 	return b.String()
@@ -244,7 +239,7 @@ func (s *Service) SignedPlaylist(id, query string) (string, error) {
 		return "", ErrSessionNotFound
 	}
 	if rec, ok := s.hlsIdx.get(id); ok {
-		return playlistText(rec.Duration, rec.SegDur, rec.NSeg, query), nil
+		return playlistText(rec.Duration, rec.SegDur, rec.FirstSeg, query), nil
 	}
 	return "", ErrSessionNotFound
 }
@@ -265,7 +260,7 @@ func (s *Service) HLSVersion(id string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	return fmt.Sprintf("h%d-%d", rec.NSeg, rec.SegDur), true
+	return fmt.Sprintf("h%d-%d-%g", rec.NSeg, rec.SegDur, rec.FirstSeg), true
 }
 
 // SessionExists reports whether id is a known transcode session (live or cached).

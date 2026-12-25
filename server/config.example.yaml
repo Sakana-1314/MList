@@ -76,6 +76,9 @@ transcode:
   max_sessions: 2
   # 每个 HLS 分片的时长（秒，2-20）。
   segment_seconds: 6
+  # 首个分片的时长（秒，0 关闭）：首片短一些播放更快出画面，
+  # 其余分片仍按 segment_seconds，画质与码率完全不变。
+  fast_start_seconds: 2
   # VAAPI 使用的渲染节点（encoder 为 h264_vaapi 时生效）。
   vaapi_device: "/dev/dri/renderD128"
 
