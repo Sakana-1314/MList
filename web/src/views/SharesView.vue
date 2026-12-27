@@ -169,7 +169,6 @@ const columns = computed<DataTableColumns<Share>>(() => [
 <template>
   <div class="page">
     <h2 class="page-title">我的分享</h2>
-    <p class="hint">分享的是文件夹路径：访问者只读，权限随你当前的权限变化。你失去该文件夹的权限后，链接随即失效。</p>
     <n-card size="small" content-style="padding: 0">
       <n-data-table
         :columns="columns"
@@ -191,7 +190,6 @@ const columns = computed<DataTableColumns<Share>>(() => [
       @update:show="(v: boolean) => !v && (editing = null)"
     >
       <expiry-picker v-model:preset="preset" v-model:custom="custom" />
-      <p class="hint">新的有效期从现在开始计算；已过期的分享延长后即可重新访问，链接不变。</p>
       <template #footer>
         <n-space justify="end">
           <n-button @click="editing = null">取消</n-button>
@@ -203,11 +201,6 @@ const columns = computed<DataTableColumns<Share>>(() => [
 </template>
 
 <style scoped>
-.hint {
-  font-size: 13px;
-  opacity: 0.65;
-  margin: 0 0 12px;
-}
 :deep(.name-cell) {
   min-width: 0;
 }

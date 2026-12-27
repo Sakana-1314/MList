@@ -25,7 +25,7 @@ features:
   - title: 多协议访问
     details: WebDAV（/dav）、S3 兼容接口（每个授权桶一个 bucket）、SMB（托管 Samba），共用同一套权限检查。
   - title: 用户与权限
-    details: 管理员按目录授权并设置只读 / 可读写；带 read / write 范围与有效期的 API 令牌。
+    details: 管理员按目录授权并设置只读 / 可读写；管理控制台集中用户、桶、系统与服务状态。
   - title: 预览图与缓存治理
     details: 自动生成多尺寸缩略图；预览图与转码分片分别设保留时长与容量上限（LRU 淘汰）。
   - title: 模糊搜索

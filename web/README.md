@@ -42,18 +42,20 @@ WEB_BASE=/MList/app/ WEB_OUT_DIR=../docs/public/app VITE_HASH_ROUTER=1 \
 src/
   api/          类型化 API 客户端：http.ts（fetch 封装、401 处理、withToken）、token.ts、types.ts（对应 openapi schemas）
                 以及按 tag 划分的 auth / fs / media / tokens / system / admin 模块
-  stores/       Pinia：auth（会话）、prefs（主题/视图偏好，localStorage）、uploads（上传队列，XHR 进度、并发 3）
+  stores/       Pinia：auth（会话）、prefs（主题/视图偏好，localStorage）、navigation（最近目录）、
+                 uploads（上传队列，XHR 进度、并发 3）
   router/       路由与守卫（未登录跳转 /login?redirect=…，管理员路由校验，页面标题）
   layouts/      MainLayout：可折叠侧栏（窄屏为抽屉，底部 UserMenu 含外观 / 账号设置 / 退出）、
-                顶部标签栏（AppTabs，标签页 keep-alive，版式对齐「电气无忧」）
+                 顶部标签栏（AppTabs，标签页 keep-alive，版式对齐「电气无忧」）；
+                 业务侧栏 AppMenu 与 `/admin` 管理端侧栏 AdminMenu 由 MainLayout 的 admin 属性切换
   views/        Files / Watch（视频独立播放页）/ Search / Mount（连接方式）/ Settings(+tabs: 外观 / 访问令牌 / S3 密钥) /
-                ApiDocs(内嵌 Apifox) / admin(Users, System) / Login
+                ApiDocs(内嵌 Apifox) / admin(Users, Buckets, System, Services) / Login
   components/
     common/     图标、高亮、复制块、输入弹窗、账号设置（含修改密码）、FeedbackBridge（在 setup 外使用 message/dialog）
     files/      列表/网格视图、面包屑、文件夹选择器、上传队列面板、排序
     player/     视频播放器（HLS / 转码会话、画质 / 音轨 / 字幕、自绘控制栏与快捷键）
     preview/    预览浮层（← → Esc）及 图片/音频/文本(可编辑)/PDF 预览器、不支持预览的小窗
-    admin/      服务器目录选择器
+    admin/      桶管理卡片、服务器目录选择器
     apidocs/    OpenAPI 渲染（$ref/allOf 解析为字段树）
   composables/  useIsMobile、useCopy、useDebounceFn、usePolling、useAppTabs（标签页状态）、feedback
   utils/        格式化（大小/日期/时长）、虚拟路径、文件类型图标、剪贴板（兼容非 HTTPS）、拖放读取、下载、极简 Markdown、

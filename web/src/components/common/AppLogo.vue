@@ -1,5 +1,5 @@
 <script setup lang="ts">
-defineProps<{ collapsed?: boolean }>()
+defineProps<{ collapsed?: boolean; subtitle?: string }>()
 </script>
 
 <template>
@@ -13,6 +13,7 @@ defineProps<{ collapsed?: boolean }>()
     </svg>
     <div v-if="!collapsed" class="text">
       <div class="name">MList</div>
+      <div v-if="subtitle" class="subtitle">{{ subtitle }}</div>
     </div>
   </div>
 </template>
@@ -40,5 +41,14 @@ defineProps<{ collapsed?: boolean }>()
   font-weight: 700;
   font-size: 15px;
   line-height: 1.1;
+}
+.subtitle {
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.2;
+  opacity: 0.6;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

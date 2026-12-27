@@ -5,24 +5,19 @@ import {
   NButton,
   NCard,
   NEmpty,
-  NGrid,
-  NGridItem,
   NIcon,
   NSelect,
   NSkeleton,
   NTabPane,
   NTabs,
-  NTag,
-  useThemeVars,
 } from 'naive-ui'
-import { CloudOutline, DesktopOutline, GlobeOutline, RefreshOutline, ServerOutline } from '@vicons/ionicons5'
+import { RefreshOutline } from '@vicons/ionicons5'
 import type { ServiceStatus, SystemInfo } from '@/api/types'
 import { systemApi } from '@/api/system'
 import CopyBlock from '@/components/common/CopyBlock.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
-const vars = useThemeVars()
 
 const info = ref<SystemInfo | null>(null)
 const loading = ref(true)
@@ -141,30 +136,11 @@ const s3Snippets = computed(() => {
   }
 })
 
-function statusTag(s: ServiceStatus | null): { type: 'success' | 'error' | 'default' | 'warning'; text: string } {
-  if (!s || !s.enabled) return { type: 'default', text: '未启用' }
-  if (s.error) return { type: 'error', text: '异常' }
-  if (s.running) return { type: 'success', text: '运行中' }
-  return { type: 'warning', text: '未运行' }
-}
-
-const services = computed(() => {
-  const i = info.value
-  if (!i) return []
-  return [
-    { key: 'http', name: 'Web / HTTP', icon: GlobeOutline, status: { enabled: true, running: true, port: i.http_port } as ServiceStatus },
-    { key: 'webdav', name: 'WebDAV', icon: CloudOutline, status: i.services.webdav },
-    { key: 'smb', name: 'SMB', icon: DesktopOutline, status: i.services.smb },
-    { key: 's3', name: 'S3', icon: ServerOutline, status: i.services.s3 },
-  ]
-})
-
-const serviceHint = computed(() => (auth.isAdmin ? '在 config.yaml 的 services 中开启后重启' : '请联系管理员开启'))
 </script>
 
 <template>
   <div class="page">
-    <h2 class="page-title">挂载与服务</h2>
+    <h2 class="page-title">连接方式</h2>
 
     <div v-if="loading && !info">
       <n-skeleton height="90px" :sharp="false" style="margin-bottom: 16px" />
@@ -178,10 +154,6 @@ const serviceHint = computed(() => (auth.isAdmin ? '在 config.yaml 的 services
       <n-card size="small" class="mb" :bordered="true">
         <div class="host-row">
           <div class="host-info">
-            <div class="label">服务器</div>
-            <div class="value">MList <span class="ver">v{{ info.version }}</span></div>
-          </div>
-          <div class="host-info">
             <div class="label">示例中使用的地址</div>
             <n-select v-model:value="host" size="small" :options="hostOptions" style="width: 260px" />
           </div>
@@ -189,31 +161,14 @@ const serviceHint = computed(() => (auth.isAdmin ? '在 config.yaml 的 services
             <template #icon><n-icon :component="RefreshOutline" /></template>
           </n-button>
         </div>
-        <div v-if="!info.ffmpeg" class="ffmpeg-hint">⚠ 服务器未检测到 ffmpeg，视频转码与部分预览图不可用。</div>
       </n-card>
-
-      <n-grid cols="1 s:2 l:4" responsive="screen" :x-gap="12" :y-gap="12" class="mb">
-        <n-grid-item v-for="s in services" :key="s.key">
-          <n-card size="small" class="svc">
-            <div class="svc-head">
-              <n-icon :component="s.icon" size="20" :color="vars.primaryColor" />
-              <span class="svc-name">{{ s.name }}</span>
-              <n-tag size="small" round :bordered="false" :type="statusTag(s.status).type">{{ statusTag(s.status).text }}</n-tag>
-            </div>
-            <div class="svc-body">
-              <div>端口：<b>{{ s.status.port || '-' }}</b></div>
-              <div v-if="s.status.error" class="svc-err">{{ s.status.error }}</div>
-            </div>
-          </n-card>
-        </n-grid-item>
-      </n-grid>
 
       <n-card size="small">
         <n-tabs type="line" animated>
           <!-- WebDAV -->
           <n-tab-pane name="webdav" tab="WebDAV">
             <n-alert v-if="!webdav?.enabled" type="warning" :bordered="false" class="mb">
-              WebDAV 服务未启用<template v-if="auth.isAdmin">，{{ serviceHint }}</template>。
+              WebDAV 服务未启用，请联系管理员。
             </n-alert>
             <copy-block label="WebDAV 地址" :code="webdavBase" />
             <n-tabs type="segment" size="small" class="os-tabs">
@@ -238,7 +193,7 @@ const serviceHint = computed(() => (auth.isAdmin ? '在 config.yaml 的 services
           <!-- SMB -->
           <n-tab-pane name="smb" tab="SMB">
             <n-alert v-if="!smb?.enabled" type="warning" :bordered="false" class="mb">
-              SMB 服务未启用<template v-if="auth.isAdmin">，{{ serviceHint }}</template>。
+              SMB 服务未启用，请联系管理员。
             </n-alert>
             <n-alert v-if="!smbDefaultPort" type="info" :bordered="false" class="mb">
               当前 SMB 端口为 {{ smbPort }}（非 445）。Windows 资源管理器只能连接 445 端口，请使用 macOS / Linux 或修改端口。
@@ -260,7 +215,7 @@ const serviceHint = computed(() => (auth.isAdmin ? '在 config.yaml 的 services
           <!-- S3 -->
           <n-tab-pane name="s3" tab="S3">
             <n-alert v-if="!s3?.enabled" type="warning" :bordered="false" class="mb">
-              S3 服务未启用<template v-if="auth.isAdmin">，{{ serviceHint }}</template>。
+              S3 服务未启用，请联系管理员。
             </n-alert>
             <copy-block label="连接参数" :code="s3Snippets.summary" />
             <n-tabs type="segment" size="small" class="os-tabs">
@@ -294,40 +249,6 @@ const serviceHint = computed(() => (auth.isAdmin ? '在 config.yaml 的 services
   font-size: 12px;
   opacity: 0.6;
   margin-bottom: 4px;
-}
-.host-info .value {
-  font-weight: 600;
-}
-.ver {
-  font-weight: 400;
-  font-size: 12px;
-  opacity: 0.6;
-  margin-left: 4px;
-}
-.ffmpeg-hint {
-  margin-top: 10px;
-  font-size: 13px;
-  color: #f0a020;
-}
-.svc {
-  height: 100%;
-}
-.svc-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.svc-name {
-  flex: 1;
-  font-weight: 600;
-}
-.svc-body {
-  margin-top: 8px;
-  font-size: 13px;
-}
-.svc-err {
-  color: #d03050;
-  word-break: break-all;
 }
 .os-tabs {
   margin-top: 12px;
