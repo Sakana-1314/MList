@@ -3,11 +3,13 @@ import { computed, h, ref, type Component } from 'vue'
 import { useRouter } from 'vue-router'
 import { NDropdown, NIcon, useThemeVars, type DropdownOption } from 'naive-ui'
 import {
+  ArrowBackOutline,
   CheckmarkOutline,
   ContrastOutline,
   LogOutOutline,
   MoonOutline,
   PersonCircleOutline,
+  SettingsOutline,
   SunnyOutline,
 } from '@vicons/ionicons5'
 import AccountModal from '@/components/common/AccountModal.vue'
@@ -15,6 +17,7 @@ import { useAuthStore } from '@/stores/auth'
 import { usePrefsStore, type ThemePref } from '@/stores/prefs'
 import { useNavigationStore } from '@/stores/navigation'
 import { resetAppTabs } from '@/composables/useAppTabs'
+import { filesRoute } from '@/utils/path'
 
 /**
  * 侧栏（移动端抽屉）左下角的用户区，版式对齐「电气无忧」：
@@ -24,14 +27,16 @@ import { resetAppTabs } from '@/composables/useAppTabs'
  * 侧栏折叠时只保留用户图标；移动端抽屉里由调用方传入更高的 z-index，
  * 否则 teleport 到 body 的下拉会被抽屉盖住。
  */
-withDefaults(
+const props = withDefaults(
   defineProps<{
     /** 侧栏折叠时只保留用户图标 */
     collapsed?: boolean
     /** 下拉浮层的 z-index（移动端抽屉内需要高于抽屉） */
     zIndex?: number
+    /** 管理端：菜单项换成「返回文件管理」，与业务端的「管理控制台」对称 */
+    admin?: boolean
   }>(),
-  { collapsed: false, zIndex: undefined },
+  { collapsed: false, zIndex: undefined, admin: false },
 )
 const emit = defineEmits<{ navigate: [] }>()
 
@@ -75,6 +80,11 @@ const userOptions = computed<DropdownOption[]>(() => [
       icon: prefs.theme === item.key ? renderIcon(CheckmarkOutline) : undefined,
     })),
   },
+  ...(props.admin
+    ? [{ key: 'business-console', label: '返回文件管理', icon: renderIcon(ArrowBackOutline) }]
+    : auth.isAdmin
+      ? [{ key: 'admin-console', label: '管理控制台', icon: renderIcon(SettingsOutline) }]
+      : []),
   { key: 'account', label: '账号设置', icon: renderIcon(PersonCircleOutline) },
   { key: 'logout', label: '退出登录', icon: renderIcon(LogOutOutline) },
 ])
@@ -88,6 +98,16 @@ async function logout(): Promise<void> {
 }
 
 function onSelect(key: string): void {
+  if (key === 'admin-console') {
+    emit('navigate')
+    void router.push({ name: 'admin-users' })
+    return
+  }
+  if (key === 'business-console') {
+    emit('navigate')
+    void router.push(filesRoute('/'))
+    return
+  }
   if (key === 'account') {
     emit('navigate')
     accountOpen.value = true

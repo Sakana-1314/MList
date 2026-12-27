@@ -16,6 +16,7 @@ import { MenuOutline, SearchOutline } from '@vicons/ionicons5'
 import AppLogo from '@/components/common/AppLogo.vue'
 import AppMenu from '@/components/common/AppMenu.vue'
 import UploadQueuePanel from '@/components/files/UploadQueuePanel.vue'
+import AdminMenu from '@/layouts/AdminMenu.vue'
 import AppTabs from '@/layouts/AppTabs.vue'
 import UserMenu from '@/layouts/UserMenu.vue'
 import { usePrefsStore } from '@/stores/prefs'
@@ -29,6 +30,9 @@ const prefs = usePrefsStore()
 const navigation = useNavigationStore()
 const isMobile = useIsMobile()
 const vars = useThemeVars()
+
+/** `/admin` 路由组传入 true：换成管理端菜单与品牌，业务菜单里不再放管理入口。 */
+const props = withDefaults(defineProps<{ admin?: boolean }>(), { admin: false })
 
 const drawerOpen = ref(false)
 
@@ -71,6 +75,8 @@ function openSearch(): void {
   const dir = navigation.currentDir
   void router.push({ name: 'search', query: dir === '/' ? {} : { path: dir } })
 }
+
+const brandSubtitle = computed(() => (props.admin ? '管理控制台' : undefined))
 </script>
 
 <template>
@@ -88,10 +94,15 @@ function openSearch(): void {
       @collapse="prefs.siderCollapsed = true"
       @expand="prefs.siderCollapsed = false"
     >
-      <div class="sider-brand"><app-logo :collapsed="prefs.siderCollapsed" /></div>
-      <div class="sider-menu"><app-menu :collapsed="prefs.siderCollapsed" /></div>
+      <div class="sider-brand">
+        <app-logo :collapsed="prefs.siderCollapsed" :subtitle="brandSubtitle" />
+      </div>
+      <div class="sider-menu">
+        <admin-menu v-if="props.admin" :collapsed="prefs.siderCollapsed" />
+        <app-menu v-else :collapsed="prefs.siderCollapsed" />
+      </div>
       <!-- 左下角用户菜单：外观 / 账号设置 / 退出登录，与「电气无忧」的位置一致 -->
-      <div class="sider-user"><user-menu :collapsed="prefs.siderCollapsed" /></div>
+      <div class="sider-user"><user-menu :collapsed="prefs.siderCollapsed" :admin="props.admin" /></div>
     </n-layout-sider>
 
     <n-drawer v-if="isMobile" v-model:show="drawerOpen" placement="left" :width="240">
@@ -99,11 +110,14 @@ function openSearch(): void {
         :native-scrollbar="false"
         body-content-style="padding: 0; display: flex; flex-direction: column; overflow: hidden; height: 100%"
       >
-        <div class="drawer-brand"><app-logo /></div>
-        <div class="drawer-menu"><app-menu @navigate="drawerOpen = false" /></div>
+        <div class="drawer-brand"><app-logo :subtitle="brandSubtitle" /></div>
+        <div class="drawer-menu">
+          <admin-menu v-if="props.admin" @navigate="drawerOpen = false" />
+          <app-menu v-else @navigate="drawerOpen = false" />
+        </div>
         <div class="drawer-user">
           <!-- 抽屉内的下拉浮层挂在 body 上，必须显式高于抽屉（2000），否则会被抽屉与遮罩压住 -->
-          <user-menu :z-index="2001" @navigate="drawerOpen = false" />
+          <user-menu :z-index="2001" :admin="props.admin" @navigate="drawerOpen = false" />
         </div>
       </n-drawer-content>
     </n-drawer>
@@ -122,7 +136,7 @@ function openSearch(): void {
           <n-icon :size="18"><MenuOutline /></n-icon>
         </button>
         <app-tabs />
-        <n-tooltip>
+        <n-tooltip v-if="!props.admin">
           <template #trigger>
             <button type="button" class="header-search" aria-label="搜索当前目录" @click="openSearch">
               <n-icon :size="17"><SearchOutline /></n-icon>

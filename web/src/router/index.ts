@@ -129,19 +129,42 @@ const routes: RouteRecordRaw[] = [
         path: 'mount',
         name: 'mount',
         component: () => import('@/views/MountView.vue'),
-        meta: { title: '挂载与服务' },
+        meta: { title: '连接方式' },
       },
+    ],
+  },
+  {
+    // 管理控制台：与业务端共用同一套布局 / 标签栏 / 用户菜单，只是侧栏换成管理菜单。
+    // 业务侧栏不再出现用户 / 桶 / 系统 / 服务入口，管理员从左下角用户菜单进入这里。
+    path: '/admin',
+    component: MainLayout,
+    props: { admin: true },
+    redirect: { name: 'admin-users' },
+    meta: { admin: true, title: '管理控制台' },
+    children: [
       {
-        path: 'admin/users',
+        path: 'users',
         name: 'admin-users',
         component: () => import('@/views/admin/UsersView.vue'),
         meta: { title: '用户管理', admin: true },
       },
       {
-        path: 'admin/system',
+        path: 'buckets',
+        name: 'admin-buckets',
+        component: () => import('@/views/admin/BucketsView.vue'),
+        meta: { title: '桶管理', admin: true },
+      },
+      {
+        path: 'system',
         name: 'admin-system',
         component: () => import('@/views/admin/SystemView.vue'),
         meta: { title: '系统管理', admin: true },
+      },
+      {
+        path: 'services',
+        name: 'admin-services',
+        component: () => import('@/views/admin/ServicesView.vue'),
+        meta: { title: '服务状态', admin: true },
       },
     ],
   },

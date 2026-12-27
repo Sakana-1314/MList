@@ -357,12 +357,12 @@ function rowProps(u: User): { style: string; onClick: () => void } {
           </div>
           <p class="hint">
             桶名即该用户虚拟根目录下的文件夹名（也是 SMB 共享名与 S3 Bucket 名）。桶在
-            <router-link :to="{ name: 'admin-system' }">系统管理</router-link>
+            <router-link :to="{ name: 'admin-buckets' }">桶管理</router-link>
             中创建。
           </p>
           <n-empty
             v-if="!form.grants.length"
-            :description="buckets.length ? '尚未授权任何桶' : '还没有桶，请先到系统管理中创建'"
+            :description="buckets.length ? '尚未授权任何桶' : '还没有桶，请先到桶管理中创建'"
             size="small"
             class="mounts-empty"
           />

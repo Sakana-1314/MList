@@ -35,7 +35,7 @@ Mock 规则与响应示例会在下次同步时被清掉。文档与 Mock 的唯
 演示站需要 Mock 返回稳定且自洽的数据，做法是在 Go 注解上固定关键字段
 （Apifox 的属性级 Mock 字段，对应规范里的 `x-apifox-mock` 扩展）：
 
-- `ServiceStatus.enabled` / `running`：固定 `true`，否则「挂载与服务」的卡片随机显示「未启用」。
+- `ServiceStatus.enabled` / `running`：固定 `true`，否则「管理控制台 → 服务状态」的卡片随机显示「未启用」。
 - `ServiceStatus.error`：固定为空串，否则随机字符串会让卡片显示「异常」。
 - `ServiceStatus.path` / `port`：固定为空串与 `0`，让前端回退到各协议正确的默认值
   （`/dav`、`/s3`、`http_port`、`445`）——端口与路径因协议而异，一个字段无法同时正确。
