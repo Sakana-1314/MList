@@ -10,7 +10,7 @@ import FileIcon from '@/components/common/FileIcon.vue'
 import HighlightName from '@/components/common/HighlightName.vue'
 import FolderPickerModal from '@/components/files/FolderPickerModal.vue'
 import { useDebounceFn } from '@/composables/useDebounce'
-import { filesRoute, normalizePath, parentPath } from '@/utils/path'
+import { filesRoute, normalizePath, parentPath, watchRoute } from '@/utils/path'
 import { formatEntrySize, formatRelative, formatSize } from '@/utils/format'
 
 const route = useRoute()
@@ -122,7 +122,8 @@ onMounted(() => {
 
 function openResult(r: SearchResult): void {
   if (r.is_dir) void router.push(filesRoute(r.path))
-  // 文件直接打开它的路径：视频即开始播放，分类预览由文件页按类型处理
+  // 视频进独立播放页；图片 / 文本等仍交给文件页按类型打开
+  else if (r.kind === 'video') void router.push(watchRoute(r.path))
   else void router.push(filesRoute(r.path))
 }
 

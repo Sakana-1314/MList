@@ -8,7 +8,6 @@ import {
   closeAllTabs,
   closeAppTab,
   closeOtherTabs,
-  isTabRoute,
   trackRoute,
   useAppTabs,
 } from '@/composables/useAppTabs'
@@ -37,12 +36,6 @@ watch(
   () => trackRoute(route),
   { immediate: true },
 )
-
-/** 当前页不是标签页时，它的页面名（作为不可关闭的临时签显示）。 */
-const currentChip = computed(() => {
-  if (isTabRoute(route)) return null
-  return typeof route.meta.title === 'string' && route.meta.title ? route.meta.title : null
-})
 
 function onAuxClick(event: MouseEvent, key: string): void {
   if (event.button !== 1) return
@@ -102,14 +95,17 @@ const themeVars = computed<Record<string, string>>(() => ({
       :class="{ 'is-active': tab.key === activeKey }"
       role="tab"
       :aria-selected="tab.key === activeKey"
-      :title="tab.title"
+      :title="tab.subtitle ? `${tab.title} · ${tab.subtitle}` : tab.title"
       tabindex="0"
       @click="activateTab(router, tab.key)"
       @keydown.enter.prevent="activateTab(router, tab.key)"
       @keydown.space.prevent="activateTab(router, tab.key)"
       @auxclick="onAuxClick($event, tab.key)"
     >
-      <span class="app-tab-label">{{ tab.title }}</span>
+      <span class="app-tab-text">
+        <span class="app-tab-label">{{ tab.title }}</span>
+        <span v-if="tab.subtitle" class="app-tab-subtitle">{{ tab.subtitle }}</span>
+      </span>
       <button
         v-if="tabs.length > 1"
         type="button"
@@ -120,10 +116,6 @@ const themeVars = computed<Record<string, string>>(() => ({
       >
         <n-icon :size="12"><CloseOutline /></n-icon>
       </button>
-    </div>
-    <!-- 当前页不是标签页（如 404）：临时签，不可关闭、不参与标签列表 -->
-    <div v-if="currentChip" class="app-tab app-tab--current is-active" :title="currentChip" aria-current="page">
-      <span class="app-tab-label">{{ currentChip }}</span>
     </div>
   </div>
 </template>
@@ -191,7 +183,7 @@ const themeVars = computed<Record<string, string>>(() => ({
   border-radius: 8px 8px 0 0;
   color: var(--tab-muted);
   font-size: var(--app-tab-font-size);
-  line-height: 1;
+  line-height: 1.15;
   cursor: pointer;
   transition:
     background-color 0.16s ease,
@@ -211,13 +203,26 @@ const themeVars = computed<Record<string, string>>(() => ({
   color: var(--tab-primary);
   font-weight: 600;
 }
-/* 单据页 / 404 的临时签：与标签同宽同高，不可关闭、不参与标签列表 */
-.app-tab--current {
-  cursor: default;
-}
-.app-tab-label {
+.app-tab-text {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  overflow: hidden;
+}
+.app-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 第二行：目录名，比标题小一档、不参与加粗，长目录名省略 */
+.app-tab-subtitle {
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1.1;
+  opacity: 0.65;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

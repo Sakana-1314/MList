@@ -1,6 +1,8 @@
 import { ref, watch } from 'vue'
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import { activeKeyAfterClose, closeTab, evictedKeys, MAX_APP_TABS, upsertTab, type AppTab } from '@/utils/appTabs'
+import { filesRoute } from '@/utils/path'
+import { tabLabels } from '@/utils/tabLabels'
 
 /**
  * 顶部标签页状态（标签列表 + 每个标签的实例代号）。
@@ -16,7 +18,7 @@ const STORAGE_KEY = 'mlist.tabs.v1'
 
 /** 进标签页的路由：有标题、且不是登录 / 分享这类公共页或明确排除的页面。 */
 export function isTabRoute(route: RouteLocationNormalizedLoaded): boolean {
-  return Boolean(route.meta.title) && !route.meta.public && !route.meta.noTab
+  return Boolean(route.meta.title) && !route.meta.public
 }
 
 function readStoredTabs(): AppTab[] {
@@ -26,14 +28,21 @@ function readStoredTabs(): AppTab[] {
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
     const seen = new Set<string>()
-    return parsed.filter((item): item is AppTab => {
-      if (!item || typeof item !== 'object') return false
-      const tab = item as Partial<AppTab>
-      if (typeof tab.key !== 'string' || typeof tab.title !== 'string' || typeof tab.path !== 'string') return false
-      if (!tab.key || seen.has(tab.key)) return false
-      seen.add(tab.key)
-      return true
-    })
+    return parsed
+      .filter((item): item is Partial<AppTab> => {
+        if (!item || typeof item !== 'object') return false
+        const tab = item as Partial<AppTab>
+        if (typeof tab.key !== 'string' || typeof tab.title !== 'string' || typeof tab.path !== 'string') return false
+        if (!tab.key || seen.has(tab.key)) return false
+        seen.add(tab.key)
+        return true
+      })
+      .map((tab) => ({
+        key: tab.key as string,
+        title: tab.title as string,
+        subtitle: typeof tab.subtitle === 'string' ? tab.subtitle : undefined,
+        path: tab.path as string,
+      }))
   } catch {
     return []
   }
@@ -75,10 +84,12 @@ export function trackRoute(route: RouteLocationNormalizedLoaded): void {
     return
   }
   const key = route.name
+  const label = tabLabels(route)
   const before = tabs.value
   tabs.value = upsertTab(before, {
     key,
-    title: String(route.meta.title ?? key),
+    title: label.title,
+    subtitle: label.subtitle,
     path: route.fullPath,
   })
   activeKey.value = key
@@ -145,7 +156,7 @@ export function closeAllTabs(router: Router): void {
   if (!stayingOnTab) return
   // 回到文件页；已经停在文件页时这次导航是「重复导航」，标签不会自动重开，
   // 所以结束后统一按当前路由补一次标签，保证标签栏不会空掉。
-  void router.replace({ name: 'files', params: { path: [] } }).finally(() => trackRoute(router.currentRoute.value))
+  void router.replace(filesRoute('/')).finally(() => trackRoute(router.currentRoute.value))
 }
 
 /** 退出登录 / 换账号：标签全部作废。 */
@@ -153,6 +164,26 @@ export function resetAppTabs(): void {
   for (const tab of tabs.value) invalidate(tab.key)
   tabs.value = []
   activeKey.value = null
+}
+
+/**
+ * 移除一个标签但不触发导航（用于目标已失效的页面，例如播放的视频被删除）。
+ * 调用方负责把路由跳到别的页面。
+ */
+export function dropAppTab(key: string): void {
+  if (!tabs.value.some((tab) => tab.key === key)) return
+  tabs.value = tabs.value.filter((tab) => tab.key !== key)
+  invalidate(key)
+  if (activeKey.value === key) activeKey.value = null
+}
+
+/** 改写一个标签记录的地址（不改路由，只用于修正「文件标签指向了视频文件」这类过期记录）。 */
+export function replaceTabPath(key: string, from: string, to: string): void {
+  const index = tabs.value.findIndex((tab) => tab.key === key && tab.path === from)
+  if (index < 0) return
+  const next = tabs.value.slice()
+  next[index] = { ...next[index]!, path: to }
+  tabs.value = next
 }
 
 export function useAppTabs() {

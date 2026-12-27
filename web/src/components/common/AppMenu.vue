@@ -11,6 +11,7 @@ import {
   ShareSocialOutline,
 } from '@vicons/ionicons5'
 import { useAuthStore } from '@/stores/auth'
+import { filesRoute } from '@/utils/path'
 
 defineProps<{ collapsed?: boolean }>()
 const emit = defineEmits<{ navigate: [] }>()
@@ -42,7 +43,7 @@ const active = computed(() => (typeof route.name === 'string' ? route.name : '')
 function onSelect(key: string): void {
   emit('navigate')
   if (key === active.value && key !== 'files') return
-  if (key === 'files') void router.push({ name: 'files', params: { path: [] } })
+  if (key === 'files') void router.push(filesRoute('/'))
   else void router.push({ name: key })
 }
 </script>
