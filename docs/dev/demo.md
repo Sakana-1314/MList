@@ -32,8 +32,10 @@ VITE_HASH_ROUTER=1 \
 - **Mock 基址不加 `/api/v1`**：规范是以相对路径导入 Apifox 的（导入时不加 Base Path），
   接口就在 `/fs/list` 这类根路径下，再加 `/api/v1` 会全部 404。
 - **要开 `VITE_HASH_ROUTER=1`**：GitHub Pages 没有服务端回退（只认**站点根**的
-  `404.html`，放在 `app/` 下的那份不会被使用），History 路由下刷新 `/MList/app/files/xxx`
-  会 404。hash 路由把路径放在 `#` 之后，任何路径都由同一个 `index.html` 处理。
+  `404.html`，放在 `app/` 下的那份不会被使用）。生产环境的 History 路由把虚拟路径放在
+  `#` 之后（`/files#/目录`、`/watch#/目录/视频`），服务端只需处理 `/files`、`/watch`；
+  而 Demo 没有 `/MList/app/files` 这样的入口，只能把整个路由放进 `#`（`#/files/目录`），
+  因此仍需 hash 路由。
 
 这些步骤由
 [`.github/workflows/pages.yml`](https://github.com/Sakana-1314/MList/blob/main/.github/workflows/pages.yml)

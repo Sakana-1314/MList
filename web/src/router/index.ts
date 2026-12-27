@@ -1,7 +1,17 @@
-import { createRouter, createWebHashHistory, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import {
+  createRouter,
+  createWebHashHistory,
+  createWebHistory,
+  type LocationQuery,
+  type RouteLocationRaw,
+  type RouteRecordRaw,
+} from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { feedback } from '@/composables/feedback'
 import MainLayout from '@/layouts/MainLayout.vue'
+import { filesRoute, watchRoute } from '@/utils/path'
+import { documentTitle } from '@/utils/tabLabels'
+import { USE_HASH_ROUTER } from '@/utils/routeMode'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -13,20 +23,74 @@ declare module 'vue-router' {
     admin?: boolean
     /** 需要撑满整个内容区的页面（文件页自己管滚动） */
     fullHeight?: boolean
-    /** 不进顶部标签页（如 404） */
-    noTab?: boolean
   }
 }
 
 const APP_NAME = 'MList'
 
 /**
- * 静态托管（如 GitHub Pages 上的演示站）没有服务端回退：
- * 直接访问或刷新深层路径会 404。此时用 hash 路由（VITE_HASH_ROUTER=1），
- * 路径写在 # 后面，任何路径都由同一个 index.html 处理。
- * 默认仍是 History 路由，后端会为非 /api、/dav 的路径回退到 index.html。
+ * 虚拟路径的承载方式：
+ * - History 路由（默认）：`/files#/dir`、`/watch#/dir/a.mp4`，路径只放在 `#` 后，
+ *   服务端只需处理 `/files`、`/watch` 两个入口，不再需要任意深路径的 SPA 回退；
+ * - hash 路由（静态托管 / 演示站）：`#/files/dir`、`#/watch/dir/a.mp4`（hash 里不能再嵌一层 `#`）。
  */
-const useHashRouter = import.meta.env.VITE_HASH_ROUTER === '1'
+const filesRecord: RouteRecordRaw = USE_HASH_ROUTER
+  ? {
+      path: 'files/:path(.*)*',
+      name: 'files',
+      component: () => import('@/views/FilesView.vue'),
+      meta: { title: '文件', fullHeight: true },
+    }
+  : {
+      path: 'files',
+      name: 'files',
+      component: () => import('@/views/FilesView.vue'),
+      meta: { title: '文件', fullHeight: true },
+    }
+
+const watchRecord: RouteRecordRaw = USE_HASH_ROUTER
+  ? {
+      path: 'watch/:path(.*)*',
+      name: 'watch',
+      component: () => import('@/views/WatchView.vue'),
+      meta: { title: '视频播放', fullHeight: true },
+    }
+  : {
+      path: 'watch',
+      name: 'watch',
+      component: () => import('@/views/WatchView.vue'),
+      meta: { title: '视频播放', fullHeight: true },
+    }
+
+/** 逐段解码：旧链接里的文件名可能带空格 / 中文 / 百分号。 */
+function decodePath(raw: string): string {
+  return raw
+    .split('/')
+    .map((s) => {
+      try {
+        return decodeURIComponent(s)
+      } catch {
+        return s
+      }
+    })
+    .join('/')
+}
+
+/**
+ * 未匹配路径：
+ * - 旧格式 `/files/<path>`、`/watch/<path>` 迁移到新的 hash 格式（保留 query）；
+ * - 其它一律回到文件页根目录（需求：404 自动重定向 / 根目录）。
+ */
+function legacyRedirect(to: { path: string; query: LocationQuery }): RouteLocationRaw {
+  if (!USE_HASH_ROUTER) {
+    const match = /^\/(files|watch)\/(.+)$/.exec(to.path)
+    if (match) {
+      const target = '/' + decodePath(match[2]!)
+      return match[1] === 'files' ? filesRoute(target, to.query) : watchRoute(target, to.query)
+    }
+  }
+  return filesRoute('/')
+}
 
 const routes: RouteRecordRaw[] = [
   {
@@ -47,12 +111,8 @@ const routes: RouteRecordRaw[] = [
     component: MainLayout,
     children: [
       { path: '', redirect: '/files' },
-      {
-        path: 'files/:path(.*)*',
-        name: 'files',
-        component: () => import('@/views/FilesView.vue'),
-        meta: { title: '文件', fullHeight: true },
-      },
+      filesRecord,
+      watchRecord,
       {
         path: 'search',
         name: 'search',
@@ -83,20 +143,18 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/admin/SystemView.vue'),
         meta: { title: '系统管理', admin: true },
       },
-      {
-        path: ':pathMatch(.*)*',
-        name: 'not-found',
-        component: () => import('@/views/NotFoundView.vue'),
-        // 404 不留在标签栏里：刷新后标签仍指向一个不存在的地址没有意义
-        meta: { title: '页面不存在', noTab: true },
-      },
     ],
+  },
+  {
+    // 未知路径不留在标签栏里：旧格式迁移，其余回文件页根目录
+    path: '/:pathMatch(.*)*',
+    redirect: legacyRedirect,
   },
 ]
 
 export const router = createRouter({
   // 部署到子路径时（Vite base）路由也必须带上同样的前缀。
-  history: useHashRouter
+  history: USE_HASH_ROUTER
     ? createWebHashHistory(import.meta.env.BASE_URL)
     : createWebHistory(import.meta.env.BASE_URL),
   routes,
@@ -121,9 +179,9 @@ router.beforeEach(async (to) => {
     return { name: 'login', query: to.fullPath !== '/' ? { redirect: to.fullPath } : undefined }
   }
 
-  if (to.meta.admin && !auth.isAdmin) {
+  if (to.matched.some((record) => record.meta.admin) && !auth.isAdmin) {
     feedback.message?.warning('需要管理员权限')
-    return { name: 'files', params: { path: [] } }
+    return filesRoute('/')
   }
   return true
 })
@@ -131,11 +189,7 @@ router.beforeEach(async (to) => {
 router.afterEach((to, _from, failure) => {
   if (failure) feedback.loadingBar?.error()
   else feedback.loadingBar?.finish()
-  let title = to.meta.title
-  if (to.name === 'files') {
-    const segs = Array.isArray(to.params.path) ? to.params.path : []
-    title = segs[segs.length - 1] || '全部目录'
-  }
+  const title = documentTitle(to)
   document.title = title ? `${title} · ${APP_NAME}` : APP_NAME
 })
 

@@ -58,13 +58,26 @@ import FileGrid from '@/components/files/FileGrid.vue'
 import FolderPickerModal from '@/components/files/FolderPickerModal.vue'
 import InputModal from '@/components/common/InputModal.vue'
 import PreviewOverlay from '@/components/preview/PreviewOverlay.vue'
+import UnsupportedDialog from '@/components/preview/UnsupportedDialog.vue'
 import ShareDialog from '@/components/share/ShareDialog.vue'
 import { sortEntries, type SortKey, type SortState } from '@/components/files/sort'
 import { usePrefsStore } from '@/stores/prefs'
 import { useUploadsStore } from '@/stores/uploads'
+import { useNavigationStore } from '@/stores/navigation'
+import { replaceTabPath } from '@/composables/useAppTabs'
 import { useIsMobile } from '@/composables/useIsMobile'
 import { useCopy } from '@/composables/useCopy'
-import { baseName, filesRoute, isAncestor, joinPath, normalizePath, parentPath, validateName } from '@/utils/path'
+import {
+  baseName,
+  filesRoute,
+  isAncestor,
+  joinPath,
+  normalizePath,
+  parentPath,
+  validateName,
+  virtualPath,
+  watchRoute,
+} from '@/utils/path'
 import { isPreviewable } from '@/utils/fileKind'
 import { formatSize } from '@/utils/format'
 import { downloadMany } from '@/utils/download'
@@ -75,6 +88,7 @@ const route = useRoute()
 const router = useRouter()
 const prefs = usePrefsStore()
 const uploads = useUploadsStore()
+const navigation = useNavigationStore()
 const message = useMessage()
 const dialog = useDialog()
 const isMobile = useIsMobile()
@@ -87,9 +101,9 @@ const vars = useThemeVars()
  * 打开视频时把地址栏换成视频路径，浏览器返回就只关闭播放（不会退到上级目录）。
  */
 const routePath = computed(() => {
-  const p = route.params.path
-  const segs = Array.isArray(p) ? p : p ? [p] : []
-  return normalizePath('/' + segs.join('/'))
+  // 只在本页是当前路由时解析：keep-alive 下切到播放页时 route.hash 是视频路径，
+  // 不能让它影响文件页的路由解析。
+  return route.name === 'files' ? virtualPath(route) : ''
 })
 
 /** 当前浏览的目录（由 resolveRoute 从路由里解析出来，可能是文件所在的目录） */
@@ -124,6 +138,7 @@ async function loadDir(path: string, opts: { keepSelection?: boolean; silent?: b
     dirWritable.value = r.writable
     currentPath.value = path
     loadedPath.value = path
+    navigation.setCurrentDir(path)
     if (changed && !opts.keepSelection) {
       selected.value = []
       anchor = null
@@ -132,7 +147,6 @@ async function loadDir(path: string, opts: { keepSelection?: boolean; silent?: b
     scheduleMetaRefresh(path, !!r.meta_pending)
     loadError.value = null
     precacheListing(path)
-    updateTitle()
     return { ok: true }
   } catch (e) {
     if (isAbortError(e)) return { ok: false, aborted: true }
@@ -194,6 +208,10 @@ async function resolveRoute(): Promise<void> {
   if (seq !== resolveSeq) return
   if (!upper.ok) {
     if (upper.aborted) return
+    if (upper.status === 404) {
+      redirectToRoot('路径不存在，已返回根目录')
+      return
+    }
     entries.value = []
     dirWritable.value = false
     loadError.value = { status: upper.status ?? 0, message: upper.message ?? '加载失败' }
@@ -204,8 +222,15 @@ async function resolveRoute(): Promise<void> {
     syncPreviewFromRoute(entry)
     return
   }
-  message.warning(`未找到：${baseName(target)}`)
-  void router.replace(filesRoute(parent))
+  // 父目录存在但找不到目标：不留在父目录，回到根目录
+  redirectToRoot(`未找到：${baseName(target)}，已返回根目录`)
+}
+
+/** 404 / 目标不存在时回到文件页根目录（replace，不堆积历史）。 */
+function redirectToRoot(tip?: string): void {
+  if (routePath.value === '/' && currentPath.value === '/' && loadedPath.value === '/') return
+  if (tip) message.warning(tip)
+  void router.replace(filesRoute('/'))
 }
 
 function navigate(path: string, query?: Record<string, string>): void {
@@ -336,26 +361,12 @@ function clearSelection(): void {
 const previewShow = ref(false)
 const previewIndex = ref(0)
 const previewItems = ref<Entry[]>([])
-/**
- * 预览的三种状态：
- * - `closed`：没有预览；
- * - `local`：图片/音频/PDF/文本等，纯前端状态，地址栏仍指向目录；
- * - `route`：视频，地址栏就是视频路径。浏览器返回只关闭播放，不会退到上级目录。
- */
-type PreviewMode = 'closed' | 'local' | 'route'
-const previewMode = ref<PreviewMode>('closed')
-/** route 模式下地址栏里的视频路径，用于页面标题 */
-const previewFile = ref('')
-/** 是否为「我们主动 push 了视频路由」：关闭时据此决定 back 还是 replace */
-let previewPushed = false
+/** 不支持预览的文件：只弹小窗，不占满屏幕 */
+const unsupported = ref<Entry | null>(null)
 
-const previewableItems = (): Entry[] => sorted.value.filter(isPreviewable)
-const videoItems = (): Entry[] => sorted.value.filter((e) => !e.is_dir && e.kind === 'video')
-
-function updateTitle(): void {
-  const name = previewFile.value ? baseName(previewFile.value) : baseName(currentPath.value) || '全部目录'
-  document.title = `${name} · MList`
-}
+/** 预览浮层里可翻页的条目：图片 / 音频 / 文本 / PDF（视频走独立播放页） */
+const previewableItems = (): Entry[] =>
+  sorted.value.filter((e) => !e.is_dir && e.kind !== 'video' && isPreviewable(e))
 
 function open(entry: Entry): void {
   if (entry.is_dir) {
@@ -363,74 +374,67 @@ function open(entry: Entry): void {
     return
   }
   if (entry.kind === 'video') {
-    // 视频：地址栏换成视频路径，浏览器返回即关闭播放
-    if (routePath.value === entry.path) {
-      syncPreviewFromRoute(entry)
-      return
-    }
-    previewPushed = true
-    void router.push(filesRoute(entry.path))
+    void router.push(watchRoute(entry.path))
     return
   }
-  openLocal(entry)
+  if (isPreviewable(entry)) openLocal(entry)
+  else openUnsupported(entry)
+}
+
+/** 不支持预览：弹一个紧凑的说明窗，提供下载 / 打开原文件 */
+function openUnsupported(entry: Entry): void {
+  selected.value = [entry.path]
+  anchor = entry.path
+  unsupported.value = entry
 }
 
 /** 本地预览：不改地址栏（文本编辑有未保存状态，避免与浏览器返回冲突） */
 function openLocal(entry: Entry): void {
-  const list = isPreviewable(entry) ? previewableItems() : [entry]
+  const list = previewableItems()
   previewItems.value = list.length ? list : [entry]
   previewIndex.value = Math.max(0, previewItems.value.findIndex((e) => e.path === entry.path))
-  previewMode.value = 'local'
-  previewFile.value = ''
   previewShow.value = true
-  updateTitle()
 }
 
-/** 按路由里的文件路径打开预览：视频走 route 模式，其它类型退回本地预览 */
+/** 按路由里的文件路径打开：视频转播放页，可预览的打开浮层，其余弹小窗 */
 function syncPreviewFromRoute(entry?: Entry): void {
   const target = routePath.value
   const e = entry ?? (target === currentPath.value ? undefined : entryAt(target))
-  if (!e || e.is_dir) {
-    // 路由回到目录：说明是按了浏览器的返回键，关闭路由驱动的播放
-    if (previewMode.value === 'route') closePreview()
-    updateTitle()
-    return
-  }
+  if (!e || e.is_dir) return
   if (e.kind === 'video') {
-    const list = videoItems()
-    previewItems.value = list.length ? list : [e]
-    previewIndex.value = Math.max(0, previewItems.value.findIndex((x) => x.path === e.path))
-    previewMode.value = 'route'
-    previewFile.value = e.path
-    previewShow.value = true
-    updateTitle()
+    // 文件标签曾被写成视频文件路径时，先纠正回目录，避免点「文件」标签又跳回播放页
+    replaceTabPath(
+      'files',
+      router.resolve(filesRoute(e.path)).fullPath,
+      router.resolve(filesRoute(parentPath(e.path))).fullPath,
+    )
+    void router.replace(watchRoute(e.path))
     return
   }
-  openLocal(e)
+  if (isPreviewable(e)) openLocal(e)
+  else {
+    openUnsupported(e)
+    // 直接打开文件路径时把小窗弹出后回到目录地址，标题与标签不会被文件名占住
+    if (routePath.value !== currentPath.value) void router.replace(filesRoute(currentPath.value))
+  }
 }
 
-/** 只重置预览状态，不做任何跳转 */
+/** 关闭本地预览浮层（不改地址栏） */
 function closePreview(): void {
   previewShow.value = false
-  previewMode.value = 'closed'
-  previewFile.value = ''
-  previewPushed = false
 }
 
-// route 模式下切换到上一个/下一个视频时，地址栏跟着走（replace，不新增历史）
-watch(previewIndex, () => {
-  if (!previewShow.value || previewMode.value !== 'route') return
-  const cur = previewItems.value[previewIndex.value]
-  if (!cur || cur.kind !== 'video' || routePath.value === cur.path) return
-  void router.replace(filesRoute(cur.path))
-})
-
-/** 在新标签页打开：文件夹进入目录，文件直接打开预览（视频即播放） */
+/** 在新标签页打开：文件夹进入目录，视频进播放页，其它打开文件页的预览地址 */
 function openInNewTab(entry: Entry): void {
-  window.open(router.resolve(filesRoute(entry.path)).href, '_blank', 'noopener')
+  const target = entry.is_dir
+    ? filesRoute(entry.path)
+    : entry.kind === 'video'
+      ? watchRoute(entry.path)
+      : filesRoute(entry.path)
+  window.open(router.resolve(target).href, '_blank', 'noopener')
 }
 
-/** 旧链接的 ?preview= 参数：目录加载后按文件名打开，视频升级成文件路径 */
+/** 旧链接的 ?preview= 参数：目录加载后按文件名打开 */
 function openPreviewFromQuery(): void {
   const name = route.query.preview
   if (typeof name !== 'string' || !name) return
@@ -447,12 +451,15 @@ function openPreviewFromQuery(): void {
   selected.value = [entry.path]
   anchor = entry.path
   if (entry.kind === 'video') {
-    // 换成视频路径，这样返回键只关闭播放；replace 不额外留下历史记录
-    previewPushed = false
-    void router.replace(filesRoute(entry.path))
+    void router.replace(watchRoute(entry.path))
     return
   }
-  openLocal(entry)
+  if (isPreviewable(entry)) {
+    openLocal(entry)
+    return
+  }
+  openUnsupported(entry)
+  clearPreviewQuery()
 }
 
 function clearPreviewQuery(): void {
@@ -470,13 +477,12 @@ function onPreviewClosed(): void {
     anchor = cur.path
   }
   clearPreviewQuery()
-  const wasRoute = previewMode.value === 'route'
-  const pushed = previewPushed
   closePreview()
-  if (!wasRoute) return
-  // 把地址栏里的视频路径去掉：我们 push 的用 back（不新增历史），直接打开的用 replace
-  if (pushed) router.back()
-  else void router.replace(filesRoute(currentPath.value))
+}
+
+function onUnsupportedClosed(): void {
+  unsupported.value = null
+  clearPreviewQuery()
 }
 
 // ---------- 上传 ----------
@@ -713,7 +719,12 @@ const ctxOptions = computed<DropdownOption[]>(() => {
   const targets = multi ? selectedEntries.value : [t]
   const writable = targets.every((e) => e.writable)
   const opts: DropdownOption[] = []
-  if (!multi) opts.push({ key: 'open', label: t.is_dir ? '打开' : '预览', icon: icon(t.is_dir ? FolderOpenOutline : OpenOutline) })
+  if (!multi)
+    opts.push({
+      key: 'open',
+      label: t.is_dir ? '打开' : isPreviewable(t) ? '预览' : '文件信息',
+      icon: icon(t.is_dir ? FolderOpenOutline : OpenOutline),
+    })
   if (targets.some((e) => !e.is_dir)) opts.push({ key: 'download', label: multi ? `下载 ${targets.length} 项` : '下载', icon: icon(DownloadOutline) })
   if (!multi && t.is_dir) {
     opts.push(
@@ -827,7 +838,7 @@ function onKeydown(e: KeyboardEvent): void {
   // 标签页被切走后实例还在内存里，全局键盘监听必须按当前路由判断，
   // 否则在别的页面上按 Backspace / Delete 会改到文件页。
   if (route.name !== 'files') return
-  if (previewShow.value || mkdirOpen.value || renameOpen.value || pickerOpen.value) return
+  if (previewShow.value || unsupported.value || mkdirOpen.value || renameOpen.value || pickerOpen.value) return
   if (document.querySelector('.n-modal-mask, .n-drawer-mask, .n-dialog')) return
   if (isTyping(e.target)) return
   const mod = e.ctrlKey || e.metaKey
@@ -886,14 +897,11 @@ onActivated(() => {
   void resolveRoute()
 })
 
-// 切走标签页时收起预览浮层：它挂在 body 上，不收起的话视频 / 音频会在后台继续播放，
+// 切走标签页时收起预览浮层 / 文件信息弹窗：浮层挂在 body 上，不收起的话音频会继续播放，
 // 浮层的键盘监听也会跟到别的页面。标签记的地址不变，切回来仍停在原目录。
 onDeactivated(() => {
-  if (!previewShow.value) return
   previewShow.value = false
-  previewMode.value = 'closed'
-  previewFile.value = ''
-  previewPushed = false
+  unsupported.value = null
 })
 
 onBeforeUnmount(() => {
@@ -1130,6 +1138,7 @@ const emptyText = computed(() => {
       @saved="onPreviewSaved"
       @closed="onPreviewClosed"
     />
+    <unsupported-dialog :entry="unsupported" @close="onUnsupportedClosed" />
   </div>
 </template>
 

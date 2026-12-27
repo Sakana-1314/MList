@@ -15,6 +15,8 @@ pnpm build       # 类型检查 + 构建到 ../server/internal/webui/dist（构�
 ```
 
 构建产物由后端通过 `embed` 提供；生产环境需要后端对非 `/api`、`/dav` 的路径回退到 `index.html`（History 路由）。
+文件与视频的虚拟路径放在 URL 的 `#` 后（`/files#/目录`、`/watch#/目录/视频.mp4`），
+服务端只需处理 `/files`、`/watch` 两个入口；`VITE_HASH_ROUTER=1` 的静态托管构建则把整个路由放进 `#`。
 
 ## 构建期环境变量
 
@@ -44,15 +46,16 @@ src/
   router/       路由与守卫（未登录跳转 /login?redirect=…，管理员路由校验，页面标题）
   layouts/      MainLayout：可折叠侧栏（窄屏为抽屉，底部 UserMenu 含外观 / 账号设置 / 退出）、
                 顶部标签栏（AppTabs，标签页 keep-alive，版式对齐「电气无忧」）
-  views/        Files / Search / Mount / Settings(+tabs: 外观 / 访问令牌 / S3 密钥) / ApiDocs(内嵌 Apifox) /
-                admin(Users, System) / Login / NotFound
+  views/        Files / Watch（视频独立播放页）/ Search / Mount（连接方式）/ Settings(+tabs: 外观 / 访问令牌 / S3 密钥) /
+                ApiDocs(内嵌 Apifox) / admin(Users, System) / Login
   components/
     common/     图标、高亮、复制块、输入弹窗、账号设置（含修改密码）、FeedbackBridge（在 setup 外使用 message/dialog）
     files/      列表/网格视图、面包屑、文件夹选择器、上传队列面板、排序
-    preview/    预览浮层（← → Esc）及 图片/视频(HLS)/音频/文本(可编辑)/PDF/其他 预览器
+    player/     视频播放器（HLS / 转码会话、画质 / 音轨 / 字幕、自绘控制栏与快捷键）
+    preview/    预览浮层（← → Esc）及 图片/音频/文本(可编辑)/PDF 预览器、不支持预览的小窗
     admin/      服务器目录选择器
     apidocs/    OpenAPI 渲染（$ref/allOf 解析为字段树）
   composables/  useIsMobile、useCopy、useDebounceFn、usePolling、useAppTabs（标签页状态）、feedback
   utils/        格式化（大小/日期/时长）、虚拟路径、文件类型图标、剪贴板（兼容非 HTTPS）、拖放读取、下载、极简 Markdown、
-                OpenAPI 解析、标签页纯逻辑（appTabs）
+                 OpenAPI 解析、标签页纯逻辑（appTabs）、标签文案（tabLabels）、路由模式（routeMode）
 ```

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch, type CSSProperties } from 'vue'
-import { useRoute, type RouteLocationNormalizedLoaded } from 'vue-router'
+import { useRoute, useRouter, type RouteLocationNormalizedLoaded } from 'vue-router'
 import {
   NDrawer,
   NDrawerContent,
@@ -9,20 +9,24 @@ import {
   NLayoutContent,
   NLayoutHeader,
   NLayoutSider,
+  NTooltip,
   useThemeVars,
 } from 'naive-ui'
-import { MenuOutline } from '@vicons/ionicons5'
+import { MenuOutline, SearchOutline } from '@vicons/ionicons5'
 import AppLogo from '@/components/common/AppLogo.vue'
 import AppMenu from '@/components/common/AppMenu.vue'
 import UploadQueuePanel from '@/components/files/UploadQueuePanel.vue'
 import AppTabs from '@/layouts/AppTabs.vue'
 import UserMenu from '@/layouts/UserMenu.vue'
 import { usePrefsStore } from '@/stores/prefs'
+import { useNavigationStore } from '@/stores/navigation'
 import { useIsMobile } from '@/composables/useIsMobile'
 import { isTabRoute, MAX_APP_TABS, tabCacheKey } from '@/composables/useAppTabs'
 
 const route = useRoute()
+const router = useRouter()
 const prefs = usePrefsStore()
+const navigation = useNavigationStore()
 const isMobile = useIsMobile()
 const vars = useThemeVars()
 
@@ -56,6 +60,16 @@ const shellVars = computed<Record<string, string>>(() => ({
 /** 当前页是否作为标签页打开（决定走 keep-alive 还是每次重新挂载）。 */
 function isTabPage(current: RouteLocationNormalizedLoaded): boolean {
   return isTabRoute(current) && typeof current.name === 'string'
+}
+
+/**
+ * 打开搜索页：以最近浏览的目录为默认范围。
+ * 搜索页本身是标签页，已打开时直接激活；不在搜索页时点击才导航，避免清空正在输入的搜索。
+ */
+function openSearch(): void {
+  if (route.name === 'search') return
+  const dir = navigation.currentDir
+  void router.push({ name: 'search', query: dir === '/' ? {} : { path: dir } })
 }
 </script>
 
@@ -108,6 +122,14 @@ function isTabPage(current: RouteLocationNormalizedLoaded): boolean {
           <n-icon :size="18"><MenuOutline /></n-icon>
         </button>
         <app-tabs />
+        <n-tooltip>
+          <template #trigger>
+            <button type="button" class="header-search" aria-label="搜索当前目录" @click="openSearch">
+              <n-icon :size="17"><SearchOutline /></n-icon>
+            </button>
+          </template>
+          搜索当前目录
+        </n-tooltip>
       </n-layout-header>
 
       <n-layout-content position="absolute" class="content">
@@ -170,6 +192,30 @@ function isTabPage(current: RouteLocationNormalizedLoaded): boolean {
 }
 .menu-toggle:hover,
 .menu-toggle:focus-visible {
+  border-color: color-mix(in srgb, var(--shell-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--shell-primary) 10%, transparent);
+  outline: none;
+}
+/* 导航条最右侧的搜索入口：与左侧菜单按钮同一套轻量样式 */
+.header-search {
+  display: grid;
+  flex: none;
+  align-self: center;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease;
+}
+.header-search:hover,
+.header-search:focus-visible {
   border-color: color-mix(in srgb, var(--shell-primary) 30%, transparent);
   background: color-mix(in srgb, var(--shell-primary) 10%, transparent);
   outline: none;

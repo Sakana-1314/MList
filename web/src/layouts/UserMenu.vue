@@ -13,6 +13,7 @@ import {
 import AccountModal from '@/components/common/AccountModal.vue'
 import { useAuthStore } from '@/stores/auth'
 import { usePrefsStore, type ThemePref } from '@/stores/prefs'
+import { useNavigationStore } from '@/stores/navigation'
 import { resetAppTabs } from '@/composables/useAppTabs'
 
 /**
@@ -37,6 +38,7 @@ const emit = defineEmits<{ navigate: [] }>()
 const router = useRouter()
 const auth = useAuthStore()
 const prefs = usePrefsStore()
+const navigation = useNavigationStore()
 const vars = useThemeVars()
 const accountOpen = ref(false)
 
@@ -80,6 +82,7 @@ const userOptions = computed<DropdownOption[]>(() => [
 async function logout(): Promise<void> {
   // 标签页属于账号会话：退出时一并清掉，避免下一个登录的人看到上一个账号的页面
   resetAppTabs()
+  navigation.reset()
   await auth.logout()
   await router.replace({ name: 'login' })
 }

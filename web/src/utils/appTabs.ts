@@ -10,6 +10,8 @@ export interface AppTab {
   key: string
   /** 标签文字：取路由 meta.title */
   title: string
+  /** 第二行小字：该页面对应的目录名（文件 / 播放 / 搜索页有） */
+  subtitle?: string
   /** 该页最后一次的地址（含查询与 hash） */
   path: string
 }

@@ -13,11 +13,9 @@ import { fsApi } from '@/api/fs'
 import { mediaApi } from '@/api/media'
 import FileIcon from '@/components/common/FileIcon.vue'
 import ImagePreview from './ImagePreview.vue'
-import VideoPreview from './VideoPreview.vue'
 import AudioPreview from './AudioPreview.vue'
 import TextPreview from './TextPreview.vue'
 import PdfPreview from './PdfPreview.vue'
-import OtherPreview from './OtherPreview.vue'
 import { triggerDownload } from '@/utils/download'
 import { formatSize } from '@/utils/format'
 
@@ -83,7 +81,7 @@ function onKey(e: KeyboardEvent): void {
   }
   if (isEditableTarget(e.target)) return
   const tag = (e.target as HTMLElement | null)?.tagName
-  if (tag === 'VIDEO' || tag === 'AUDIO') return
+  if (tag === 'AUDIO') return
   if (e.key === 'ArrowLeft') {
     e.preventDefault()
     prev()
@@ -186,7 +184,6 @@ function onTouchEnd(e: TouchEvent): void {
 
           <main class="stage">
             <image-preview v-if="current.kind === 'image'" :key="'i' + current.path" :entry="current" />
-            <video-preview v-else-if="current.kind === 'video'" :key="'v' + current.path" :entry="current" />
             <audio-preview v-else-if="current.kind === 'audio'" :key="'a' + current.path" :entry="current" />
             <text-preview
               v-else-if="current.kind === 'text'"
@@ -197,7 +194,6 @@ function onTouchEnd(e: TouchEvent): void {
               @saved="(e: Entry) => emit('saved', e)"
             />
             <pdf-preview v-else-if="current.kind === 'pdf'" :key="'p' + current.path" :entry="current" />
-            <other-preview v-else :key="'o' + current.path" :entry="current" />
 
             <button v-if="hasPrev" class="nav prev" title="上一个 (←)" @click="prev">
               <n-icon :component="ChevronBackOutline" size="28" />
